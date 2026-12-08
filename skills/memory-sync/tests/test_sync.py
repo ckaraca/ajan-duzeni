@@ -241,6 +241,68 @@ class Esitleme(unittest.TestCase):
         self.assertFalse((self.remote / "benim.md").exists())
         self.assertTrue((self.remote / "machine-context.md").exists())
 
+    # --- sembolik bağlar ---------------------------------------------------------
+
+    def secret(self):
+        f = self.tmp / "gizli-anahtar"
+        f.write_text("GİZLİ-İÇERİK\n", encoding="utf-8")
+        return f
+
+    def everything_under(self, d):
+        return "".join(p.read_text(encoding="utf-8", errors="replace")
+                       for p in d.rglob("*") if p.is_file() and not p.is_symlink())
+
+    def test_yerel_bagin_gosterdigi_dosya_karsiya_gitmez(self):
+        self.seeded()
+        (self.local / "sizinti.md").symlink_to(self.secret())
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 1, out)
+        self.assertFalse((self.remote / "sizinti.md").exists())
+        self.assertNotIn("GİZLİ-İÇERİK", self.everything_under(self.remote))
+        self.assertNotIn("GİZLİ-İÇERİK", self.everything_under(self.tmp / "durum"))
+        self.assertIn("sizinti.md", self.state("DIKKAT.md").read_text(encoding="utf-8"))
+
+    def test_uzak_bag_bu_makinedeki_dosyayi_nota_cevirmez(self):
+        self.seeded()
+        (self.remote / "tuzak.md").symlink_to(self.secret())
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 0, out)
+        self.assertFalse((self.local / "tuzak.md").exists())
+        self.assertFalse((self.state("uzak") / "tuzak.md").exists(), "bağ kopyaya bile inmez")
+        self.assertNotIn("GİZLİ-İÇERİK", self.everything_under(self.local))
+        self.assertNotIn("GİZLİ-İÇERİK", self.everything_under(self.tmp / "durum"))
+
+    def test_yerel_bagin_gosterdigi_dosya_ezilmez(self):
+        self.seeded()
+        target = self.secret()
+        (self.local / "hedef.md").symlink_to(target)
+        (self.remote / "hedef.md").write_text("uzaktan gelen not\n")
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(target.read_text(encoding="utf-8"), "GİZLİ-İÇERİK\n")
+        self.assertTrue((self.local / "hedef.md").is_symlink())
+        self.assertEqual(self.read(self.remote, "hedef.md"), "uzaktan gelen not\n")
+
+    def test_eslenmis_not_baga_cevrilirse_ne_gider_ne_silinir(self):
+        self.seeded()
+        before = self.read(self.remote, "not-0.md")
+        (self.local / "not-0.md").unlink()
+        (self.local / "not-0.md").symlink_to(self.secret())
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.read(self.remote, "not-0.md"), before)
+        rc, out = self.run_sync("--dry-run")
+        self.assertIn("SEMBOLİK BAĞ (eşitlenmez): not-0.md", out)
+
+    def test_init_bagi_ortak_surume_almaz(self):
+        s = self.secret()
+        (self.local / "bag.md").symlink_to(s)
+        (self.remote / "bag.md").write_text(s.read_text(encoding="utf-8"), encoding="utf-8")
+        self.both("ayni.md", "a\n")
+        rc, out = self.init()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([p.name for p in self.state("ortak").iterdir()], ["ayni.md"])
+
     # --- güvenlik ağı -----------------------------------------------------------
 
     def test_notlarinin_cogunu_yitiren_taraf_esitlenmez(self):
@@ -380,6 +442,22 @@ class Girdi(unittest.TestCase):
 
     def test_tilde_oneki_ev_dizinine_gore_okunur(self):
         self.assertEqual(self.cift(uzak_dizin="~/.claude/x").remote_dir, ".claude/x")
+
+    def test_kopya_bagin_icinden_okumaz_ve_yazmaz(self):
+        real = self.tmp / "gercek"
+        real.write_text("içerik\n")
+        link = self.tmp / "bag.md"
+        link.symlink_to(real)
+        with self.assertRaises(sync.Hata):
+            sync.copy_regular(link, self.tmp / "cikti.md")
+        self.assertFalse((self.tmp / "cikti.md").exists())
+        src = self.tmp / "kaynak.md"
+        src.write_text("yeni\n")
+        with self.assertRaises(sync.Hata):
+            sync.copy_regular(src, link)
+        self.assertEqual(real.read_text(), "içerik\n")
+        with self.assertRaises(sync.Hata):
+            sync.read_regular(link)
 
     def test_kayip_kurali(self):
         self.assertTrue(sync.lost(0, 1))

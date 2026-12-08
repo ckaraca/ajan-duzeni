@@ -15,6 +15,8 @@ eşitlemedeki hâldir:
 
 İki tarafın da yedeği alınmadan hiçbir şey yazılmaz. Tek bir makineyi anlatan
 dosyalar (nokta ile başlayanlar ve ayardaki `makineye_ozel` listesi) yolculuk etmez.
+Sembolik bağlar da etmez: bağ izlenirse gösterdiği dosya (bir anahtar, bir ayar
+dosyası) not diye öteki makineye gider ya da gelen notla ezilir.
 Betik yalnız bir makinede koşar: ötekine SSH ile ulaşabilen makinede.
 
   sync.py init --name AD --local DİZİN --remote MAKİNE --remote-dir DİZİN
@@ -121,10 +123,16 @@ class Cift:
     def listing(self, d: Path) -> set[str]:
         if not d.is_dir():
             return set()
-        return {f.name for f in d.iterdir() if f.is_file() and self.travels(f.name)}
+        return {f.name for f in d.iterdir() if regular(f) and self.travels(f.name)}
+
+    def links(self, d: Path) -> set[str]:
+        """Yolculuk edecek bir ad taşıyan ama sembolik bağ olan girdiler."""
+        if not d.is_dir():
+            return set()
+        return {f.name for f in d.iterdir() if f.is_symlink() and self.travels(f.name)}
 
     def digests(self, d: Path) -> dict[str, str]:
-        return {n: hashlib.sha256((d / n).read_bytes()).hexdigest() for n in self.listing(d)}
+        return {n: hashlib.sha256(read_regular(d / n)).hexdigest() for n in self.listing(d)}
 
     # --- öteki makine ---------------------------------------------------------
 
@@ -134,10 +142,15 @@ class Cift:
 
     def pull(self, dest: Path) -> None:
         dest.mkdir(parents=True, exist_ok=True)
-        res = subprocess.run(["rsync", "-a", "--delete", "-e", RSYNC_SSH, self.remote_path(), str(dest) + "/"],
+        # -a değil -rpt: sembolik bağ, aygıt ve özel dosya gelmez. Öteki makinedeki bir bağ bu makinede
+        # bambaşka bir dosyayı gösterir; içeriği okunursa o dosya nota dönüşür.
+        res = subprocess.run(["rsync", "-rpt", "--delete", "-e", RSYNC_SSH, self.remote_path(), str(dest) + "/"],
                              capture_output=True)
         if res.returncode != 0:
             raise Ulasilamadi(f"{self.r_label} okunamadı: {res.stderr.decode(errors='replace').strip()[:300]}")
+        for f in dest.iterdir():
+            if f.is_symlink():
+                f.unlink()
 
     def delete_command(self, names: list[str]) -> list[str]:
         for n in names:
@@ -150,7 +163,7 @@ class Cift:
         if names:
             listfile = outbox / ".dosyalar"
             listfile.write_text("\n".join(names) + "\n")
-            subprocess.run(["rsync", "-a", "--files-from", str(listfile), "-e", RSYNC_SSH,
+            subprocess.run(["rsync", "-pt", "--files-from", str(listfile), "-e", RSYNC_SSH,
                             str(outbox) + "/", self.remote_path()], check=True, capture_output=True)
         if deletions:
             if self.remote:
@@ -185,6 +198,30 @@ class Cift:
             self.attention.unlink()
 
 
+def regular(p: Path) -> bool:
+    """Gerçek bir dosya mı? Sembolik bağ, hedefi dosya olsa da sayılmaz."""
+    return not p.is_symlink() and p.is_file()
+
+
+def read_regular(p: Path) -> bytes:
+    if not regular(p):
+        raise Hata(f"sıradan bir dosya değil (sembolik bağ olabilir), okunmadı: {p}")
+    return p.read_bytes()
+
+
+def copy_regular(src: Path, dst: Path) -> None:
+    """Kopyalar; bağın içinden ne okur ne yazar.
+
+    Kaynak bağsa içeriği başka bir dosyanındır. Hedef bağsa yazı, bağın gösterdiği
+    dosyayı ezer. İkisi de reddedilir.
+    """
+    if not regular(src):
+        raise Hata(f"sıradan bir dosya değil (sembolik bağ olabilir), kopyalanmadı: {src}")
+    if dst.is_symlink():
+        raise Hata(f"hedef bir sembolik bağ, üzerine yazılmadı: {dst}")
+    shutil.copy2(src, dst, follow_symlinks=False)
+
+
 def pairs() -> list[str]:
     r = root()
     return sorted(p.name for p in r.iterdir() if (p / "ayar.json").is_file()) if r.is_dir() else []
@@ -203,7 +240,7 @@ def without_stamp(path: Path | None, work: Path, tag: str) -> tuple[Path, str | 
     düzenlemeyi çakışmaya çevirir (indeks dosyasında da iki satır birden kalır).
     `path` None ise boş bir ortak sürüm üretir.
     """
-    text = path.read_text(encoding="utf-8", errors="surrogateescape") if path else ""
+    text = read_regular(path).decode("utf-8", errors="surrogateescape") if path else ""
     value = None
     head = text[:2000]
     m = MODIFIED_RE.search(head) if head.startswith("---") else None
@@ -285,6 +322,12 @@ def sync(c: Cift, dry: bool) -> int:
 
     c.pull(c.mirror)
     local, base, remote = c.digests(c.local), c.digests(c.base), c.digests(c.mirror)
+    # Bu makinede sembolik bağ olan bir ad hiçbir yönde işlenmez: okumak başka bir dosyayı
+    # öteki makineye taşır, yazmak bağın gösterdiği dosyayı ezer.
+    linked = sorted(c.links(c.local))
+    for n in linked:
+        for side in (local, base, remote):
+            side.pop(n, None)
     for label, side in ((c.l_label, local), (c.r_label, remote)):
         if lost(len(side), len(base)):
             raise Hata(f"{label} tarafında {len(side)} not var, son eşitlemede {len(base)} vardı; "
@@ -301,6 +344,8 @@ def sync(c: Cift, dry: bool) -> int:
                                (f"{c.r_label} tarafında silinecek", "del_remote"), ("ÇAKIŞMA", "conflicts")):
                 for n in p[key]:
                     print(f"  {label}: {n}")
+            for n in linked:
+                print(f"  SEMBOLİK BAĞ (eşitlenmez): {n}")
             return 0
 
         if any(p[k] for k in ("to_local", "to_remote", "del_local", "del_remote", "merged")):
@@ -316,15 +361,15 @@ def sync(c: Cift, dry: bool) -> int:
             outbox = work / ".giden"
             outbox.mkdir()
             for n in p["to_remote"]:
-                shutil.copy2(c.local / n, outbox / n)
+                copy_regular(c.local / n, outbox / n)
             for n in p["merged"]:
-                shutil.copy2(work / n, outbox / n)
+                copy_regular(work / n, outbox / n)
             c.push(outbox, p["to_remote"] + p["merged"], p["del_remote"])
 
             for n in p["to_local"]:
-                shutil.copy2(c.mirror / n, c.local / n)
+                copy_regular(c.mirror / n, c.local / n)
             for n in p["merged"]:
-                shutil.copy2(work / n, c.local / n)
+                copy_regular(work / n, c.local / n)
             for n in p["del_local"]:
                 (c.local / n).unlink()
 
@@ -332,8 +377,8 @@ def sync(c: Cift, dry: bool) -> int:
         for key in ("to_local", "to_remote", "merged", "settled", "del_local", "del_remote"):
             for n in p[key]:
                 src, dst = c.local / n, c.base / n
-                if src.exists():
-                    shutil.copy2(src, dst)
+                if regular(src):
+                    copy_regular(src, dst)
                 elif dst.exists():
                     dst.unlink()
 
@@ -344,10 +389,14 @@ def sync(c: Cift, dry: bool) -> int:
             attention += [f"- {n}" for n in p["conflicts"]]
             attention.append(f"{c.r_label} kopyası: {c.mirror}/<dosya>, son ortak sürüm: {c.base}/<dosya>. "
                              "Düzeltince `sync.py` yeniden koş.")
+        if linked:
+            attention.append(f"Hafıza eşitlemesi ({c.l_label} <-> {c.r_label}): {c.local} içinde sembolik bağ olan "
+                             "notlar eşitlenmedi (bağın gösterdiği dosya okunmaz, üzerine yazılmaz):")
+            attention += [f"- {n}" for n in linked]
         c.write_attention(attention)
         c.last_ok.touch()
-        c.log(summary)
-        return 1 if p["conflicts"] else 0
+        c.log(summary + (f", sembolik bağ {len(linked)}" if linked else ""))
+        return 1 if p["conflicts"] or linked else 0
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -419,7 +468,7 @@ def cmd_init(a) -> int:
         shutil.rmtree(c.base)
     c.base.mkdir(parents=True)
     for n in same:
-        shutil.copy2(c.local / n, c.base / n)
+        copy_regular(c.local / n, c.base / n)
     (c.dir / "ayar.json").write_text(json.dumps(c.cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"'{a.name}' kuruldu: {c.dir}")
     print(f"  iki tarafta aynı: {len(same)} · yalnız {c.l_label}: {len(only_l)} · yalnız {c.r_label}: {len(only_r)} · "
