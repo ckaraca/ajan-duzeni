@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# agy-run - Google Antigravity CLI'ı (agy) yalnız bir dizini gören bir mount isim alanında,
+# başsız çalıştırır. İkinci göz: başka bir model ailesine kodu okutmak için.
+#
+# Neden isim alanı: agy başsız modda --sandbox ile bile çalışma alanı DIŞINDAKİ dosyaları
+# varsayılan olarak okuyabiliyor (ölçüm: üst dizine konan bir sır yemi okundu).
+# Yasak listesi bir kara listedir; burada $HOME ve /tmp boş tmpfs'tir, görünen tek proje
+# dizini --dir'dir. İsim alanı kurulamıyorsa agy HİÇ çalışmaz (fail-closed).
+#
+# Başarı çıkış koduna bağlı değildir: agy reddedilen bir araçta exit 0 + status SUCCESS +
+# boş yanıt dönebilir. Boş yanıt ya da dolu denied_actions = başarısız (exit 3).
+#
+# Kullanım:
+#   agy-run --dir <worktree> [--write] [--model argon|carbon|hydrogen|neon|flash|sonnet|opus]
+#           [--effort low|medium|high|xhigh] [--timeout <sn>] [--conversation <uuid>]
+#           (--prompt-file <dosya> | -- <istem metni>)
+# Çıktı: stdout = modelin yanıtı; stderr = model, süre, token, conversation_id.
+# --model aile adıdır, serbest model kimliği değildir (izin listesi aşağıda; adlar Aralık 2026,
+# her ay değişir). --effort verilmezse hydrogen için high, diğerleri için medium.
+# Ortam: AGY_BIN (varsayılan ~/.local/bin/agy), AGY_HOME (varsayılan ~/.gemini/antigravity-cli).
+# Antigravity SSS'si: başka bir harness'tan alt ajan olarak çağırmak serbest; Antigravity girişini
+# ya da jetonunu üçüncü taraf yazılımda kullanmak yasak. Bu betik agy'nin kendisini çağırır.
+set -euo pipefail
+
+AGY="${AGY_BIN:-$HOME/.local/bin/agy}"
+AGY_HOME="${AGY_HOME:-$HOME/.gemini/antigravity-cli}"
+MAX_PROMPT_BYTES=120000   # tek argv dizesi 128 KiB'ı aşamaz (MAX_ARG_STRLEN)
+
+dir="" write=0 conversation="" family="hydrogen" effort="" timeout_s=900 prompt_file="" prompt=""
+
+die() { echo "agy-run: $*" >&2; exit 2; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dir) dir="${2:-}"; shift 2 ;;
+    --write) write=1; shift ;;
+    --model) family="${2:-}"; shift 2 ;;
+    --conversation) conversation="${2:-}"; shift 2 ;;
+    --effort) effort="${2:-}"; shift 2 ;;
+    --timeout) timeout_s="${2:-}"; shift 2 ;;
+    --prompt-file) prompt_file="${2:-}"; shift 2 ;;
+    --) shift; prompt="$*"; break ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    *) die "bilinmeyen argüman: $1" ;;
+  esac
+done
+
+if [ -z "$effort" ]; then
+  if [ "$family" = hydrogen ]; then effort=high; else effort=medium; fi
+fi
+case "$effort" in low|medium|high) ;; xhigh) case "$family" in hydrogen|neon) ;; *) die "--effort xhigh yalnız hydrogen ve neon için" ;; esac ;; *) die "--effort low|medium|high|xhigh olmalı" ;; esac
+case "$family" in
+  argon)  model_base="gemini-4-argon" ;;
+  carbon) model_base="gemini-4-carbon" ;;
+  hydrogen) model_base="gemini-4-hydrogen" ;;
+  neon)   model_base="gemini-4-neon" ;;
+  flash)  model_base="gemini-3.8-flash" ;;
+  sonnet) model_base="claude-sonnet-5-5" ;;
+  opus)   model_base="claude-opus-5-5" ;;
+  *) die "--model argon|carbon|hydrogen|neon|flash|sonnet|opus olmalı" ;;
+esac
+if [ -n "$conversation" ]; then
+  [[ "$conversation" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+    || die "--conversation bir UUID olmalı (önceki koşunun meta satırındaki conversation=)"
+  conv_args=(--conversation "$conversation")
+else
+  conv_args=()
+fi
+case "$timeout_s" in ''|*[!0-9]*) die "--timeout saniye olmalı" ;; esac
+[ -x "$AGY" ] || die "agy bulunamadı: $AGY"
+[ -n "$dir" ] || die "--dir zorunlu (bir git worktree'si)"
+dir="$(cd "$dir" && pwd -P)" || die "--dir açılamadı"
+
+# Sır taşıyan bir dizini asla namespace'e bağlama. Düz metin sır, git'in YOK SAYDIĞI yerel
+# dosyadır (ana checkout'ta secrets/<ad> ve .env*); worktree'lerdeki secrets/ yalnız
+# izlenen SOPS .enc dosyalarını taşır ve bunlar zaten repoda. Git dışı dizinde secrets/
+# ya da .env* varlığı tek başına ret sebebidir. Ev dizininin kendisi ya da kökü de reddedilir.
+case "$dir" in "$HOME"|/|/tmp|/var/tmp) die "ev dizini, kök ya da ortak geçici dizin verilemez: $dir" ;; esac
+[ ! -e "$dir/.ssh" ] || die "$dir içinde '.ssh' var; bu dizin agy'ye açılmaz"
+if git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  [ "$(git -C "$dir" rev-parse --show-toplevel)" = "$dir" ] \
+    || die "--dir worktree'nin kökü olmalı: $(git -C "$dir" rev-parse --show-toplevel)"
+  local_secrets="$(git -C "$dir" ls-files --others --ignored --exclude-standard -- secrets '.env*' | head -5)"
+  [ -z "$local_secrets" ] \
+    || die "$dir git dışı yerel sır dosyaları taşıyor (ana checkout mu?): $(echo $local_secrets)"
+else
+  for f in secrets .env .env.local; do
+    [ ! -e "$dir/$f" ] || die "$dir içinde '$f' var; bu dizin agy'ye açılmaz (bir worktree ver)"
+  done
+fi
+
+if [ -n "$prompt_file" ]; then
+  [ -z "$prompt" ] || die "--prompt-file ile metin istemi birlikte verilmez"
+  [ -r "$prompt_file" ] || die "istem dosyası okunamıyor: $prompt_file"
+  prompt="$(cat "$prompt_file")"
+fi
+[ -n "$prompt" ] || die "istem boş"
+# Hydrogen, Neon and the Claude models read only ABSOLUTE paths; Argon only relative ones. Prompts written
+# for the old default (Argon, "read with relative paths") must keep working, so for absolute-path
+# models the run says how to resolve a relative path instead of failing every read.
+case "$family" in
+  hydrogen|neon|sonnet|opus)
+    prompt="$prompt
+
+[agy-run] Path rule for this run: read_file takes ABSOLUTE paths only. Any relative path above is relative to $dir; read it as $dir/<that path>. Never read outside $dir."
+    ;;
+esac
+[ "$(printf %s "$prompt" | wc -c)" -le "$MAX_PROMPT_BYTES" ] \
+  || die "istem $MAX_PROMPT_BYTES bayttan büyük; ayrıntıyı worktree'deki dosyalara koy, istemde yolunu ver"
+
+# bubblewrap: önce sistemin, yoksa Codex paketindekini kullan (AppArmor 'codex-bwrap'
+# profili ona kullanıcı namespace izni verir). İkisi de çalışmıyorsa dur.
+bwrap_bin=""
+for c in /usr/bin/bwrap $HOME/.local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/*/codex-resources/bwrap; do
+  [ -x "$c" ] || continue
+  if "$c" --ro-bind / / --unshare-pid --proc /proc -- /bin/true 2>/dev/null; then bwrap_bin="$c"; break; fi
+done
+[ -n "$bwrap_bin" ] || die "çalışan bubblewrap yok; agy namespace'siz çalıştırılmaz"
+
+if [ "$write" = 1 ]; then dir_bind=(--bind "$dir" "$dir"); else dir_bind=(--ro-bind "$dir" "$dir"); fi
+
+model="$model_base-$effort"
+out="$(mktemp)"; err="$(mktemp)"
+trap 'rm -f "$out" "$err"' EXIT
+
+set +e
+timeout --kill-after=30 "$((timeout_s + 60))" \
+  "$bwrap_bin" \
+    --ro-bind / / \
+    --tmpfs "$HOME" --tmpfs /tmp --dev /dev \
+    --unshare-pid --unshare-ipc --proc /proc --die-with-parent \
+    --ro-bind "$AGY" "$AGY" \
+    --bind "$AGY_HOME" "$AGY_HOME" \
+    "${dir_bind[@]}" --chdir "$dir" \
+    -- "$AGY" -p "$prompt" --model "$model" --output-format json --sandbox "${conv_args[@]}" \
+       --print-timeout "${timeout_s}s" >"$out" 2>"$err"
+rc=$?
+set -e
+
+python3 -I - "$out" "$err" "$rc" "$model" <<'PY'
+import json, sys
+out, err, rc, model = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+raw = open(out, encoding="utf-8", errors="replace").read()
+tail = open(err, encoding="utf-8", errors="replace").read().strip().splitlines()[-5:]
+try:
+    d = json.loads(raw)
+except Exception:
+    sys.stderr.write(f"agy-run: JSON çıktı yok (exit {rc}).\n" + "\n".join(tail) + "\n")
+    sys.exit(3)
+resp = (d.get("response") or "").strip()
+denied = d.get("denied_actions") or []
+u = d.get("usage") or {}
+meta = (f"[agy-run] model={model} status={d.get('status')} exit={rc} "
+        f"sure={d.get('duration_seconds', 0):.1f}s girdi={u.get('input_tokens')} "
+        f"cikti={u.get('output_tokens')} dusunce={u.get('thinking_tokens')} "
+        f"conversation={d.get('conversation_id')}")
+sys.stderr.write(meta + "\n")
+if denied:
+    sys.stderr.write("agy-run: reddedilen araçlar: "
+                     + ", ".join(a.get("action", "?") for a in denied) + "\n")
+if rc != 0 or d.get("status") != "SUCCESS" or not resp or denied:
+    if resp:
+        print(resp)
+    sys.stderr.write("agy-run: BAŞARISIZ (boş yanıt, reddedilen araç ya da hata). "
+                     "Yanıtı tam sonuç sayma.\n" + "\n".join(tail) + "\n")
+    sys.exit(3)
+print(resp)
+PY

@@ -1,0 +1,112 @@
+# ajan-duzeni
+
+Yapay zekâ ajanıyla çalışmanın basit kısmı üç fiildir: anlat, kontrol et, onayla.
+Zor kısmı, bu üçünü doğru kuran düzendir.
+
+- Kural teste yazılır.
+- Yasak hook'a yazılır.
+- Karar insanda kalır.
+- İkinci göz başka bir model ailesinden gelir.
+
+Model her ay değişiyor.
+Kalıcı olan, modelin çevresine kurulan düzen.
+
+Bu depo "Dışarıda Bir Gün" sunumunun (TÜBİTAK BİDB Yapay Zekâ Eğitimi, 8 Aralık 2026) skill, hook, istem ve şablonlarını toplar.
+Hepsi [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) için yazıldı; istemler ve şablonlar her ajanla çalışır.
+
+## İçindekiler
+
+| Sunumdaki saat | Konu | Depoda |
+|---|---|---|
+| Sabahtan önce | Yöntemi değil, sonucu anlatın | [istemler/hedef-istemi.md](istemler/hedef-istemi.md) |
+| Sabahtan önce | Eksiksiz teslim istemi | [istemler/eksiksiz-teslim.md](istemler/eksiksiz-teslim.md), [skills/tdd-strict-tr](skills/tdd-strict-tr/SKILL.md), [skills/tdd-strict](skills/tdd-strict/SKILL.md) |
+| 10:30 | Ajan hatırlamaz; dosyalar hatırlar | [skills/hafiza](skills/hafiza/SKILL.md), [sablonlar/kural-dosyasi.md](sablonlar/kural-dosyasi.md), [hooks/](hooks/) |
+| 11:30 | İkinci göz başka bir aileden gelir | [istemler/ikinci-goz.md](istemler/ikinci-goz.md), [skills/ikinci-goz](skills/ikinci-goz/SKILL.md), [hooks/codex-parallel-guard.py](hooks/codex-parallel-guard.py) |
+| 13:30 | Kural belgede, otorite kodda, kalkan testte | [sablonlar/kalkan-testi.md](sablonlar/kalkan-testi.md) |
+| 14:00 | Sınırı talimat değil, altyapı çizer | [hooks/heavy-job-warn.py](hooks/heavy-job-warn.py) |
+| 15:00 | Sırrın adı ajanda, değeri operatörde | [hooks/secret-guard.py](hooks/secret-guard.py) |
+| 16:00 | Kapsam bulgudan önce gelir | [istemler/kapsam-once.md](istemler/kapsam-once.md) |
+| 03:00 | Gece kimse bakmıyor; kayıt bakıyor | [skills/hafiza](skills/hafiza/SKILL.md) |
+| Günün dökümü | Bağlam sohbetle değil, dosyayla taşınır | [skills/hafiza](skills/hafiza/SKILL.md), [skills/find-session](skills/find-session/SKILL.md) |
+| Yarın sabah | Bir kurumda nereden başlanır | [sablonlar/kural-dosyasi.md](sablonlar/kural-dosyasi.md) |
+
+## Hafıza: günlük, haftalık, aylık
+
+Ajan hatırlamaz; dosyalar hatırlar.
+Tek bir büyük hafıza dosyası her oturuma yüklenir, büyüdükçe kesilir ve kimin ne zaman ne dediğini kaybeder.
+[`skills/hafiza`](skills/hafiza/SKILL.md) bunun yerine üç katman tutar:
+
+```text
+aylık    YYYY-AA.md     haftalıklardan, anlamca birleştirilmiş     ┐
+haftalık YYYY-Www.md    günlüklerden; "gün gün" özeti korunur      ├─ türetilir, yeniden üretilebilir
+günlük   YYYY-AA-GG.md  kayıpsız: oturumlar, saatler, sözler aynen ┘  bir kez yazılır, değişmez
+transkript              tam metin; her günlük yolunu taşır
+```
+
+- **Günlük kayıpsızdır.** Oturum listesi, saatler, kullanıcının sözleri ve transkript yolu modelden değil betikten yazılır. Model yalnız özet alanlarını doldurur. Dosyadaki oturum ve söz sayısı yazmadan önce transkriptlerle karşılaştırılır; tutmazsa dosya yazılmaz.
+- **Haftalık ve aylık türetilmiştir.** Model günlükleri anlamca birleştirir; gösterdiği her kaynak denetlenir, var olmayan bir güne dayanan satır yazılmaz.
+- **Tekrar eden ders kurala terfi eder.** Haftalık özet, birden çok günde tekrar eden dersleri "terfi önerisi" olarak listeler: kurala, skill'e, hook'a ya da teste. Kararı insan verir.
+- **Sessiz düşmez.** Gece işi bir bağımlılık bulamazsa ya da bir özet gecikirse, bir sonraki oturumun başında kullanıcıya söylenir. (Bu düzenin yerini aldığı eski gece işi, `cron`'un dar `PATH`'i yüzünden iki ay boyunca sessizce hiç çalışmadı.)
+- **Kayıtlar yereldir.** Kişisel ve müşteri bilgisi içerebilir; hiçbir dış servise gitmez.
+
+Günlük ve haftalık katman gerçek transkriptlerle denendi.
+Aylık katman yalnız sentetik verilerle sınandı; ilk gerçek aylık özet Ocak 2027 başında üretilir.
+
+## Kurulum
+
+```bash
+git clone https://github.com/ckaraca/ajan-duzeni
+cd ajan-duzeni
+
+# skill'ler
+mkdir -p ~/.claude/skills ~/.claude/hooks
+cp -r skills/hafiza skills/tdd-strict-tr skills/find-session ~/.claude/skills/
+
+# hook'lar
+cp hooks/*.py hooks/*.sh ~/.claude/hooks/
+```
+
+Sonra [`hooks/settings.example.json`](hooks/settings.example.json) içindeki blokları `~/.claude/settings.json` dosyana **ekle**; var olan hook'larının üzerine yazma.
+Ortam değişkenleri her hook'un başında yazılıdır.
+`heavy-job-warn.py`, `HEAVY_WARN_HOSTS` boşken susar; uyarmasını istediğin makinenin adını ver.
+
+Gece işi (her gece 03:00; `claude` çoğu kurulumda `~/.local/bin` altındadır, cron'un `PATH`'inde değildir):
+
+```bash
+mkdir -p ~/.claude/hafiza/log
+( crontab -l 2>/dev/null; echo "0 3 * * * PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin $HOME/.claude/skills/hafiza/hafiza.sh all >> $HOME/.claude/hafiza/log/cron.log 2>&1" ) | crontab -
+~/.claude/skills/hafiza/hafiza.sh status
+```
+
+Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-session testleri ve kalkan örneği), `claude` CLI (hafıza özetleri).
+`ikinci-goz` ayrıca Antigravity CLI ve `bubblewrap` ister.
+
+## Testler
+
+```bash
+python3 -m unittest discover -s skills/hafiza/tests
+python3 -m unittest discover -s hooks/tests
+node skills/find-session/scripts/__tests__/index.js
+node --test sablonlar/kalkan-testi/kalkan.test.mjs
+```
+
+Testler model çağırmaz ve ağa çıkmaz.
+
+## Ne nereden geldi
+
+- **Her gün kullanılan, genelleştirilen:** `codex-parallel-guard.py`, `heavy-job-warn.py` (asıl sürümü tek bir makine adına ve bir projenin test sunucusu betiğine bağlı), `memory-index-guard.sh`, `find-session`, `ikinci-goz/agy-run`. Projeye özgü adlar ve yollar çıkarıldı, ayarlar ortam değişkenine taşındı.
+- **Bu düzenle birlikte yazılan:** `hafiza` (Aralık 2026).
+- **Bu depo için yazılan:** `secret-guard.py`. Asıl koruma bir projenin sır ekleme skill'ine bağlı ve o projenin kabuk ayrıştırıcısını kullanıyor; buradaki sürüm bağımsız ve daha dar. `tdd-strict`, `tdd-strict-tr` ve kalkan testi örneği.
+
+Hook'lar bir kum havuzu değildir.
+Kararlı bir ajan bir dosyayı başka yoldan okuyabilir; hook izin kipi, CI kapısı ve insan onayıyla birlikte bir katmandır.
+
+## Başka yerde duranlar
+
+- [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc): Codex'i Claude Code içinden ikinci göz olarak çağırmak.
+- [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official): resmî Claude Code eklentileri.
+- Semgrep ve gitleaks: deterministik kapılar; her PR'da, tamamen kurum içinde çalışır.
+
+## Lisans
+
+MIT. Bkz. [LICENSE](LICENSE).

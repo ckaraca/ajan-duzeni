@@ -1,0 +1,40 @@
+{
+  "env": {
+    "CODEX_PARALLEL_LIMIT": "2",
+    "HEAVY_WARN_HOSTS": "uygulama-sunucusu",
+    "HEAVY_WARN_REMOTE": "scripts/remote-test.sh --",
+    "SECRET_GUARD_DIRS": "secrets"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "\"$HOME/.claude/skills/hafiza/hafiza.sh\" hook", "timeout": 10 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$HOME/.claude/hooks/codex-parallel-guard.py\"", "timeout": 10 },
+          { "type": "command", "command": "python3 \"$HOME/.claude/hooks/heavy-job-warn.py\"", "timeout": 10 }
+        ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$HOME/.claude/hooks/secret-guard.py\"", "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          { "type": "command", "command": "bash \"$HOME/.claude/hooks/memory-index-guard.sh\"", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}
