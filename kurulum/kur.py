@@ -44,6 +44,7 @@ DEFAULT_SKILLS = ["hafiza", "tdd-strict-tr", "find-session"]
 # yanıtlar: aynı betiği başka tırnaklama ya da zaman aşımıyla bağlamış biri ikinci kez almaz.
 HOOKS = {
     "hafiza": ("skills/hafiza/hafiza.sh", None, "hafiza"),
+    "memory-sync": ("skills/memory-sync/sync.py", None, "memory-sync"),
     "codex-parallel-guard": ("hooks/codex-parallel-guard.py", "codex-parallel-guard.py", None),
     "heavy-job-warn": ("hooks/heavy-job-warn.py", "heavy-job-warn.py", None),
     "secret-guard": ("hooks/secret-guard.py", "secret-guard.py", None),

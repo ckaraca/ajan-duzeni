@@ -9,7 +9,8 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "\"$HOME/.claude/skills/hafiza/hafiza.sh\" hook", "timeout": 10 }
+          { "type": "command", "command": "\"$HOME/.claude/skills/hafiza/hafiza.sh\" hook", "timeout": 10 },
+          { "type": "command", "command": "python3 \"$HOME/.claude/skills/memory-sync/sync.py\" hook", "timeout": 10 }
         ]
       }
     ],

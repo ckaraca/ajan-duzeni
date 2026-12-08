@@ -154,6 +154,15 @@ class Kurulum(Ev):
         self.assertIn("atlandı", p.stdout)
         self.assertFalse((self.claude / "settings.json").exists())
 
+    def test_memory_sync_hooku_skill_ile_gelir(self):
+        self.run_kur("--no-schedule")
+        self.assertFalse(any("memory-sync" in c for c in self.commands("SessionStart")),
+                         "skill kurulmadıysa hook'u da bağlanmaz")
+        p = self.run_kur("--no-schedule", "--skills", "hafiza,memory-sync")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sum("skills/memory-sync/sync.py" in c for c in self.commands("SessionStart")), 1)
+        self.assertEqual(len(self.commands("SessionStart")), 2)
+
     def test_bilinmeyen_ad_reddedilir(self):
         p = self.run_kur("--no-schedule", "--hooks", "yok-boyle-bir-sey")
         self.assertEqual(p.returncode, 1)
