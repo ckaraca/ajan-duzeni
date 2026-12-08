@@ -292,7 +292,38 @@ class Esitleme(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertEqual(self.read(self.remote, "not-0.md"), before)
         rc, out = self.run_sync("--dry-run")
-        self.assertIn("SEMBOLİK BAĞ (eşitlenmez): not-0.md", out)
+        self.assertIn("BAĞ (eşitlenmez): not-0.md", out)
+
+    def test_sabit_bagin_icerigi_karsiya_gitmez(self):
+        self.seeded()
+        os.link(self.secret(), self.local / "sabit.md")
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 1, out)
+        self.assertFalse((self.remote / "sabit.md").exists())
+        self.assertNotIn("GİZLİ-İÇERİK", self.everything_under(self.remote))
+        self.assertIn("sabit.md", self.state("DIKKAT.md").read_text(encoding="utf-8"))
+
+    def test_sabit_bagli_hedef_dosya_ezilmez(self):
+        self.seeded()
+        target = self.secret()
+        (self.local / "not-0.md").unlink()
+        os.link(target, self.local / "not-0.md")
+        (self.remote / "not-0.md").write_text(note("not-0", "uzaktan yeni içerik"))
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(target.read_text(encoding="utf-8"), "GİZLİ-İÇERİK\n")
+
+    def test_gelen_not_yerinde_degil_ad_uzerine_yazilir(self):
+        """Eşitlenen dosya yerinde açılıp yazılmaz: eski içerik başka bir adla tutuluyorsa o ad değişmez."""
+        self.seeded()
+        self.run_sync()
+        (self.remote / "not-0.md").write_text(note("not-0", "uzakta değişti"))
+        before = (self.local / "not-0.md").stat().st_ino
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("uzakta değişti", self.read(self.local, "not-0.md"))
+        self.assertNotEqual((self.local / "not-0.md").stat().st_ino, before, "yeni dosya adın üzerine taşınmalı")
+        self.assertEqual([p.name for p in self.local.iterdir() if p.name.startswith(".yaziliyor")], [])
 
     def test_init_bagi_ortak_surume_almaz(self):
         s = self.secret()
@@ -458,6 +489,29 @@ class Girdi(unittest.TestCase):
         self.assertEqual(real.read_text(), "içerik\n")
         with self.assertRaises(sync.Hata):
             sync.read_regular(link)
+
+    def test_kopya_sabit_bagi_okumaz_ve_icinden_yazmaz(self):
+        real = self.tmp / "gercek"
+        real.write_text("içerik\n")
+        hard = self.tmp / "sabit.md"
+        os.link(real, hard)
+        with self.assertRaises(sync.Hata):
+            sync.copy_regular(hard, self.tmp / "cikti.md")
+        src = self.tmp / "kaynak.md"
+        src.write_text("yeni\n")
+        sync.copy_regular(src, hard)  # adın üzerine taşınır; öteki ad eski içeriğiyle kalır
+        self.assertEqual(real.read_text(), "içerik\n")
+        self.assertEqual(hard.read_text(), "yeni\n")
+
+    def test_kopya_izin_ve_zamani_korur(self):
+        src = self.tmp / "kaynak.md"
+        src.write_text("x\n")
+        os.chmod(src, 0o640)
+        os.utime(src, (1_700_000_000, 1_700_000_000))
+        sync.copy_regular(src, self.tmp / "hedef.md")
+        st = (self.tmp / "hedef.md").stat()
+        self.assertEqual(st.st_mode & 0o777, 0o640)
+        self.assertEqual(int(st.st_mtime), 1_700_000_000)
 
     def test_kayip_kurali(self):
         self.assertTrue(sync.lost(0, 1))

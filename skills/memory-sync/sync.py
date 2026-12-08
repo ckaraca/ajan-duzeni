@@ -15,8 +15,8 @@ eşitlemedeki hâldir:
 
 İki tarafın da yedeği alınmadan hiçbir şey yazılmaz. Tek bir makineyi anlatan
 dosyalar (nokta ile başlayanlar ve ayardaki `makineye_ozel` listesi) yolculuk etmez.
-Sembolik bağlar da etmez: bağ izlenirse gösterdiği dosya (bir anahtar, bir ayar
-dosyası) not diye öteki makineye gider ya da gelen notla ezilir.
+Bağlar da etmez (sembolik ya da sabit): bağ izlenirse gösterdiği dosya (bir anahtar,
+bir ayar dosyası) not diye öteki makineye gider ya da gelen notla ezilir.
 Betik yalnız bir makinede koşar: ötekine SSH ile ulaşabilen makinede.
 
   sync.py init --name AD --local DİZİN --remote MAKİNE --remote-dir DİZİN
@@ -38,6 +38,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -126,13 +127,23 @@ class Cift:
         return {f.name for f in d.iterdir() if regular(f) and self.travels(f.name)}
 
     def links(self, d: Path) -> set[str]:
-        """Yolculuk edecek bir ad taşıyan ama sembolik bağ olan girdiler."""
+        """Yolculuk edecek bir ad taşıyan ama bağ olan girdiler (sembolik ya da sabit)."""
         if not d.is_dir():
             return set()
-        return {f.name for f in d.iterdir() if f.is_symlink() and self.travels(f.name)}
+        out = set()
+        for f in d.iterdir():
+            if not self.travels(f.name):
+                continue
+            try:
+                st = os.lstat(f)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode) or (stat.S_ISREG(st.st_mode) and st.st_nlink > 1):
+                out.add(f.name)
+        return out
 
     def digests(self, d: Path) -> dict[str, str]:
-        return {n: hashlib.sha256(read_regular(d / n)).hexdigest() for n in self.listing(d)}
+        return {n: hashlib.sha256(read_regular(d / n)[0]).hexdigest() for n in self.listing(d)}
 
     # --- öteki makine ---------------------------------------------------------
 
@@ -198,28 +209,55 @@ class Cift:
             self.attention.unlink()
 
 
+def _plain(st: os.stat_result) -> bool:
+    # Tek adı olan sıradan dosya. Sabit bağ da sayılmaz: başka bir dosyanın ikinci adıdır,
+    # içeriği o dosyayla birlikte değişir ve her eşitlemede yeniden karşıya gider.
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+
+
 def regular(p: Path) -> bool:
-    """Gerçek bir dosya mı? Sembolik bağ, hedefi dosya olsa da sayılmaz."""
-    return not p.is_symlink() and p.is_file()
+    """Gerçek, tek adlı bir dosya mı? Sembolik ve sabit bağ sayılmaz."""
+    try:
+        return _plain(os.lstat(p))
+    except OSError:
+        return False
 
 
-def read_regular(p: Path) -> bytes:
-    if not regular(p):
-        raise Hata(f"sıradan bir dosya değil (sembolik bağ olabilir), okunmadı: {p}")
-    return p.read_bytes()
+def read_regular(p: Path) -> tuple[bytes, os.stat_result]:
+    """Bağ izlemeden açar ve AÇILAN dosyayı denetler; denetimle okuma arasında araya girilemez."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise Hata(f"sıradan bir dosya değil (bağ olabilir), okunmadı: {p}") from e
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not _plain(st):
+            raise Hata(f"sıradan bir dosya değil (bağ olabilir), okunmadı: {p}")
+        return fh.read(), st
 
 
 def copy_regular(src: Path, dst: Path) -> None:
     """Kopyalar; bağın içinden ne okur ne yazar.
 
-    Kaynak bağsa içeriği başka bir dosyanındır. Hedef bağsa yazı, bağın gösterdiği
-    dosyayı ezer. İkisi de reddedilir.
+    Kaynak bağsa içeriği başka bir dosyanındır; okunmaz. Hedefe yerinde yazılmaz:
+    içerik aynı dizinde geçici bir dosyaya yazılır ve adın üzerine taşınır. Hedef o
+    arada bir bağa çevrilmiş olsa bile taşıma bağı değiştirir, gösterdiği dosyaya
+    dokunmaz; yarıda kesilen bir koşu da yarım not bırakmaz.
     """
-    if not regular(src):
-        raise Hata(f"sıradan bir dosya değil (sembolik bağ olabilir), kopyalanmadı: {src}")
+    data, st = read_regular(src)
     if dst.is_symlink():
         raise Hata(f"hedef bir sembolik bağ, üzerine yazılmadı: {dst}")
-    shutil.copy2(src, dst, follow_symlinks=False)
+    fd, tmp = tempfile.mkstemp(prefix=".yaziliyor-", dir=dst.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, stat.S_IMODE(st.st_mode))
+        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.replace(tmp, dst)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def pairs() -> list[str]:
@@ -240,7 +278,7 @@ def without_stamp(path: Path | None, work: Path, tag: str) -> tuple[Path, str | 
     düzenlemeyi çakışmaya çevirir (indeks dosyasında da iki satır birden kalır).
     `path` None ise boş bir ortak sürüm üretir.
     """
-    text = read_regular(path).decode("utf-8", errors="surrogateescape") if path else ""
+    text = read_regular(path)[0].decode("utf-8", errors="surrogateescape") if path else ""
     value = None
     head = text[:2000]
     m = MODIFIED_RE.search(head) if head.startswith("---") else None
@@ -322,8 +360,8 @@ def sync(c: Cift, dry: bool) -> int:
 
     c.pull(c.mirror)
     local, base, remote = c.digests(c.local), c.digests(c.base), c.digests(c.mirror)
-    # Bu makinede sembolik bağ olan bir ad hiçbir yönde işlenmez: okumak başka bir dosyayı
-    # öteki makineye taşır, yazmak bağın gösterdiği dosyayı ezer.
+    # Bu makinede bağ olan bir ad (sembolik ya da sabit) hiçbir yönde işlenmez: okumak başka
+    # bir dosyayı öteki makineye taşır, yazmak bağın gösterdiği dosyayı ezer.
     linked = sorted(c.links(c.local))
     for n in linked:
         for side in (local, base, remote):
@@ -345,7 +383,7 @@ def sync(c: Cift, dry: bool) -> int:
                 for n in p[key]:
                     print(f"  {label}: {n}")
             for n in linked:
-                print(f"  SEMBOLİK BAĞ (eşitlenmez): {n}")
+                print(f"  BAĞ (eşitlenmez): {n}")
             return 0
 
         if any(p[k] for k in ("to_local", "to_remote", "del_local", "del_remote", "merged")):
@@ -390,12 +428,12 @@ def sync(c: Cift, dry: bool) -> int:
             attention.append(f"{c.r_label} kopyası: {c.mirror}/<dosya>, son ortak sürüm: {c.base}/<dosya>. "
                              "Düzeltince `sync.py` yeniden koş.")
         if linked:
-            attention.append(f"Hafıza eşitlemesi ({c.l_label} <-> {c.r_label}): {c.local} içinde sembolik bağ olan "
-                             "notlar eşitlenmedi (bağın gösterdiği dosya okunmaz, üzerine yazılmaz):")
+            attention.append(f"Hafıza eşitlemesi ({c.l_label} <-> {c.r_label}): {c.local} içinde bağ olan notlar "
+                             "(sembolik ya da sabit) eşitlenmedi; bağın gösterdiği dosya okunmaz, üzerine yazılmaz:")
             attention += [f"- {n}" for n in linked]
         c.write_attention(attention)
         c.last_ok.touch()
-        c.log(summary + (f", sembolik bağ {len(linked)}" if linked else ""))
+        c.log(summary + (f", bağ {len(linked)}" if linked else ""))
         return 1 if p["conflicts"] or linked else 0
     finally:
         shutil.rmtree(work, ignore_errors=True)

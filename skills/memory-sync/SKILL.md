@@ -38,7 +38,7 @@ Dosya başına üç yollu karar verir; "ortak sürüm" son başarılı eşitleme
 
 Notların başındaki `modified:` satırı her düzenlemede kendi tarafında değişir; birleştirmede yok sayılır ve yeni olan değer kalır.
 
-Yolculuk etmeyenler: adı `.md` ile bitmeyen ya da harf, rakam, alt çizgiyle başlamayan dosyalar, sembolik bağlar ve ayardaki `makineye_ozel` listesi (varsayılan `machine-context.md`).
+Yolculuk etmeyenler: adı `.md` ile bitmeyen ya da harf, rakam, alt çizgiyle başlamayan dosyalar, bağlar (sembolik ya da sabit) ve ayardaki `makineye_ozel` listesi (varsayılan `machine-context.md`).
 O dosya her makinenin kendini anlattığı nottur: "bu makine hangisi, öteki makinede yazılmış notlardaki yollar burayı anlatmaz" bilgisi eşitlenirse iki makine de yanlış bilgi okur.
 
 ## Çakışma çözmek
@@ -54,7 +54,8 @@ O dosya her makinenin kendini anlattığı nottur: "bu makine hangisi, öteki ma
 - Bir taraf notlarının yarısından fazlasını yitirmişse (ya da tümüyle boşalmışsa) betik hiçbir şey yazmadan durur: bu bir silme isteği değil, bozuk bir taraftır.
 - Öteki taraf plan ile yazma arasında değiştiyse betik yazmadan durur; yeniden koş.
 - Öteki makineye ulaşılamıyorsa sessizce çıkar (kod 4); ayardaki `uyari_gun` (varsayılan 3) gün boyunca başarılı koşu olmazsa oturum açılışında uyarı çıkar.
-- Sembolik bağlar hiçbir yönde yolculuk etmez. Bağ izlenseydi gösterdiği dosya (bir anahtar, bir ayar dosyası) not diye öteki makineye gider ya da gelen notla ezilirdi. Bu makinedeki hafıza dizininde bağ olan bir not eşitlenmez ve `DIKKAT.md`'ye yazılır; öteki makinedeki bağ hiç indirilmez.
+- Bağlar (sembolik ya da sabit) hiçbir yönde yolculuk etmez. Bağ izlenseydi gösterdiği dosya (bir anahtar, bir ayar dosyası) not diye öteki makineye gider ya da gelen notla ezilirdi. Bu makinedeki hafıza dizininde bağ olan bir not eşitlenmez ve `DIKKAT.md`'ye yazılır; öteki makinedeki sembolik bağ hiç indirilmez.
+- Notlar yerinde yazılmaz: içerik geçici bir dosyaya yazılıp adın üzerine taşınır. Yarıda kesilen koşu yarım not bırakmaz; denetimden sonra araya sokulan bir bağın içinden de yazılamaz.
 - Uzak makineye giden her ad ve dizin biçim denetiminden geçer ve tırnaklanır; boşluk ya da kabuk karakteri taşıyan dizin `init`te reddedilir.
 - Günlük: `~/.claude/memory-sync/<ad>/esitleme.log`.
 
