@@ -78,6 +78,14 @@ mkdir -p ~/.claude/hafiza/log
 ~/.claude/skills/hafiza/hafiza.sh status
 ```
 
+Kayıtlar ilk koşunun gününden başlar (`~/.claude/hafiza/baslangic`).
+Geçmiş günleri de yazmak istersen, transkriptler duruyorsa, o dosyaya daha eski bir tarih yaz ve günlükleri üret:
+
+```bash
+mkdir -p ~/.claude/hafiza && echo 2026-12-01 > ~/.claude/hafiza/baslangic
+~/.claude/skills/hafiza/hafiza.sh daily --catchup 14
+```
+
 Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-session testleri ve kalkan örneği), `claude` CLI (hafıza özetleri).
 `ikinci-goz` ayrıca Antigravity CLI ve `bubblewrap` ister.
 
