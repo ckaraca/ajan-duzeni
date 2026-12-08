@@ -109,6 +109,19 @@ class Kurulum(Ev):
         self.run_kur("--no-schedule")
         self.assertEqual(len(self.commands("SessionStart")), 1)
 
+    def test_bag_olan_settings_bag_kalir(self):
+        dotfiles = self.home / "dotfiles"
+        dotfiles.mkdir()
+        (dotfiles / "settings.json").write_text(json.dumps({"model": "x"}))
+        self.claude.mkdir()
+        (self.claude / "settings.json").symlink_to(dotfiles / "settings.json")
+        p = self.run_kur("--no-schedule")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue((self.claude / "settings.json").is_symlink(), "bağın yerine düz dosya konmamalı")
+        real = json.loads((dotfiles / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(real["model"], "x")
+        self.assertIn("SessionStart", real["hooks"])
+
     def test_bozuk_settings_hicbir_sey_yazmadan_durur(self):
         self.claude.mkdir()
         (self.claude / "settings.json").write_text("{ bozuk")
@@ -235,6 +248,34 @@ class GeceIsi(Ev):
         self.assertIn("zaten kurulu", p.stdout)
         self.assertFalse((agents / (kur.LAUNCHD_LABEL + ".plist")).exists())
 
+    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"), "launchd ya da cron ister")
+    def test_elle_degistirilmis_gece_isine_dokunmaz(self):
+        """HAFIZA_* ayarları ve saat gece işinin kaydında yaşar; ikinci koşu onları silmemeli."""
+        self.run_kur()
+        if sys.platform == "darwin":
+            plist = self.home / "Library" / "LaunchAgents" / (kur.LAUNCHD_LABEL + ".plist")
+            d = plistlib.loads(plist.read_bytes())
+            d["EnvironmentVariables"]["HAFIZA_MODEL_DAILY"] = "benim-modelim"
+            plist.write_bytes(plistlib.dumps(d))
+        else:
+            state = self.home / "zamanlayici-durumu"
+            state.write_text(state.read_text().replace("PATH=", "HAFIZA_MODEL_DAILY=benim-modelim PATH="))
+        mine = self.scheduled()
+        p = self.run_kur("--time", "05:30")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("farklı", p.stdout)
+        self.assertIn("--overwrite", p.stdout)
+        self.assertEqual(self.scheduled(), mine, "elle yapılan değişiklik yerinde kalmalı")
+        p = self.run_kur("--time", "05:30", "--overwrite")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn(b"benim-modelim", self.scheduled())
+        if sys.platform == "darwin":
+            kept = list((self.home / "Library" / "LaunchAgents").glob("*.onceki-*"))
+        else:
+            kept = list((self.claude / "hafiza").glob("crontab.onceki-*"))
+        self.assertEqual(len(kept), 1, "eski kayıt saklanmalı")
+        self.assertIn(b"benim-modelim", kept[0].read_bytes())
+
     def test_kuru_kosu_zamanlayiciya_yazmaz(self):
         self.run_kur("--dry-run")
         self.assertEqual(self.scheduled(), b"")
@@ -266,17 +307,26 @@ class Zamanlama(unittest.TestCase):
 
     def test_cron_satiri_bir_kez_eklenir(self):
         line = kur.cron_line(self.HOME, 3, 0, "/a:/b")
-        once, changed = kur.crontab_with("0 1 * * * baska-is\n", line)
-        self.assertTrue(changed)
+        once, state = kur.crontab_with("0 1 * * * baska-is\n", line)
+        self.assertEqual(state, "eklendi")
         self.assertIn("0 1 * * * baska-is\n", once)
-        twice, changed2 = kur.crontab_with(once, line)
-        self.assertFalse(changed2)
+        twice, state2 = kur.crontab_with(once, line)
+        self.assertEqual(state2, "ayni")
         self.assertEqual(twice, once)
 
     def test_yorumdaki_eski_satir_sayilmaz(self):
         old = "# 0 3 * * * /ev/kullanici/.claude/skills/hafiza/hafiza.sh all\n"
-        _, changed = kur.crontab_with(old, kur.cron_line(self.HOME, 3, 0, "/a"))
-        self.assertTrue(changed)
+        _, state = kur.crontab_with(old, kur.cron_line(self.HOME, 3, 0, "/a"))
+        self.assertEqual(state, "eklendi")
+
+    def test_farkli_cron_satiri_ancak_overwrite_ile_degisir(self):
+        mine = "0 1 * * * baska-is\n15 4 * * * HAFIZA_TZ=UTC /ev/kullanici/.claude/skills/hafiza/hafiza.sh all\n"
+        line = kur.cron_line(self.HOME, 3, 0, "/a")
+        same, state = kur.crontab_with(mine, line)
+        self.assertEqual((same, state), (mine, "farkli"))
+        new, state = kur.crontab_with(mine, line, overwrite=True)
+        self.assertEqual(state, "degisti")
+        self.assertEqual(new, "0 1 * * * baska-is\n" + line + "\n", "öteki işler yerinde, satır bir tane")
 
     def test_sonu_satirsiz_crontab_bozulmaz(self):
         new, _ = kur.crontab_with("0 1 * * * baska-is", kur.cron_line(self.HOME, 3, 0, "/a"))

@@ -16,7 +16,8 @@ Tekrar koşulabilir: ikinci koşu hiçbir şeyi değiştirmez, hiçbir şeyi iki
   değişiklikten önce yedeği alınır. Dosya okunamıyorsa hiçbir şey yazmadan durur.
 - Gece işini bir kez kurar: Linux'ta crontab satırı, macOS'ta launchd işi. İkisi de
   claude ve python3'ün kurulum anındaki yerini PATH'e yazar (cron ve launchd'nin PATH'i
-  dardır; eski gece işi bu yüzden iki ay sessizce hiç çalışmadı).
+  dardır; eski gece işi bu yüzden iki ay sessizce hiç çalışmadı). Kaydı elle
+  değiştirdiysen ona da --overwrite olmadan dokunmaz.
 
 Yalnız Python standart kütüphanesi kullanır (3.9+).
 """
@@ -175,6 +176,10 @@ def merge_hooks(settings: dict, wanted: dict[str, list[dict]]) -> list[str]:
 
 
 def write_atomic(path: Path, text: str) -> None:
+    # settings.json bir dotfiles deposuna bağ olabilir: bağın yerine düz dosya koymak
+    # kullanıcının düzenini bozar; asıl dosya yazılır, bağ yerinde kalır.
+    if path.is_symlink():
+        path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".yaziliyor-", dir=path.parent)
     try:
@@ -212,13 +217,23 @@ def cron_line(home: Path, hour: int, minute: int, path: str) -> str:
             f">> {home}/.claude/hafiza/log/cron.log 2>&1")
 
 
-def crontab_with(existing: str, line: str) -> tuple[str, bool]:
-    """Satır yoksa ekler. Yorum satırındaki eski kayıt sayılmaz."""
-    for ln in existing.splitlines():
+def crontab_with(existing: str, line: str, overwrite: bool = False) -> tuple[str, str]:
+    """Gece işi satırını crontab metnine yerleştirir. Dönüş: (yeni metin, durum).
+
+    Durum: eklendi | ayni | farkli (sendeki satır başka, dokunulmadı) | degisti (--overwrite).
+    Yorum satırındaki eski kayıt sayılmaz.
+    """
+    lines = existing.splitlines()
+    for i, ln in enumerate(lines):
         if JOB_MARK in ln and " all" in ln and not ln.lstrip().startswith("#"):
-            return existing, False
+            if ln.strip() == line:
+                return existing, "ayni"
+            if not overwrite:
+                return existing, "farkli"
+            lines[i] = line
+            return "\n".join(lines) + "\n", "degisti"
     body = existing if existing.endswith("\n") or not existing else existing + "\n"
-    return body + "# ajan-duzeni hafiza: günlük + vadesi gelen haftalık ve aylık özet\n" + line + "\n", True
+    return body + "# ajan-duzeni hafiza: günlük + vadesi gelen haftalık ve aylık özet\n" + line + "\n", "eklendi"
 
 
 def plist_bytes(home: Path, hour: int, minute: int, path: str) -> bytes:
@@ -247,7 +262,11 @@ def other_launchd_job(agents: Path) -> Path | None:
     return None
 
 
-def schedule_launchd(home: Path, hour: int, minute: int, dry: bool) -> str:
+DIFFERS = ("gece işi kurulu ama sendeki kayıt kur.sh'ın yazacağından farklı ({where}): saat, PATH ya da ortam "
+           "değişkenleri elle değiştirilmiş olabilir; dokunulmadı. --overwrite yeniden yazar, eskisi saklanır")
+
+
+def schedule_launchd(home: Path, hour: int, minute: int, dry: bool, overwrite: bool, stamp: str) -> str:
     agents = home / "Library" / "LaunchAgents"
     other = other_launchd_job(agents)
     if other:
@@ -257,10 +276,20 @@ def schedule_launchd(home: Path, hour: int, minute: int, dry: bool) -> str:
     domain = f"gui/{os.getuid()}"
     loaded = subprocess.run(["launchctl", "print", f"{domain}/{LAUNCHD_LABEL}"],
                             capture_output=True).returncode == 0
-    if plist.exists() and plist.read_bytes() == want and loaded:
-        return f"gece işi zaten kurulu ({plist}); dokunulmadı"
-    if dry:
-        return f"gece işi kurulacak: {plist} (her gün {hour:02d}:{minute:02d})"
+    when = f"her gün {hour:02d}:{minute:02d}"
+    if plist.exists():
+        same = plist.read_bytes() == want
+        if same and loaded:
+            return f"gece işi zaten kurulu ({plist}); dokunulmadı"
+        if not same and not overwrite:
+            # HAFIZA_* ayarları macOS'ta yalnız bu dosyada yaşar; sormadan yeniden yazmak onları siler.
+            return DIFFERS.format(where=plist)
+        if dry:
+            return f"gece işi {'yeniden yazılacak' if not same else 'yüklenecek'}: {plist} ({when})"
+        if not same:
+            shutil.copy2(plist, plist.with_name(plist.name + f".onceki-{stamp}"))
+    elif dry:
+        return f"gece işi kurulacak: {plist} ({when})"
     agents.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(want)
     if loaded:
@@ -268,30 +297,38 @@ def schedule_launchd(home: Path, hour: int, minute: int, dry: bool) -> str:
     res = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
     if res.returncode != 0:
         raise Vazgec(f"launchctl bootstrap başarısız: {res.stderr.strip()[:300]}")
-    return f"gece işi kuruldu: {plist} (her gün {hour:02d}:{minute:02d}; uykuda kaçan koşu uyanınca yapılır)"
+    return f"gece işi kuruldu: {plist} ({when}; uykuda kaçan koşu uyanınca yapılır)"
 
 
-def schedule_cron(home: Path, hour: int, minute: int, dry: bool) -> str:
+def schedule_cron(home: Path, hour: int, minute: int, dry: bool, overwrite: bool, stamp: str) -> str:
+    line = cron_line(home, hour, minute, job_path(home))
     if not shutil.which("crontab"):
-        return "crontab yok; gece işi kurulmadı. Satır: " + cron_line(home, hour, minute, job_path(home))
+        return "crontab yok; gece işi kurulmadı. Satır: " + line
     res = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
     existing = res.stdout if res.returncode == 0 else ""
-    new, changed = crontab_with(existing, cron_line(home, hour, minute, job_path(home)))
-    if not changed:
+    new, state = crontab_with(existing, line, overwrite)
+    when = f"her gün {hour:02d}:{minute:02d}"
+    if state == "ayni":
         return "gece işi zaten kurulu (crontab); dokunulmadı"
+    if state == "farkli":
+        return DIFFERS.format(where="crontab")
     if dry:
-        return f"gece işi kurulacak: crontab satırı (her gün {hour:02d}:{minute:02d})"
+        return f"gece işi {'kurulacak' if state == 'eklendi' else 'yeniden yazılacak'}: crontab satırı ({when})"
+    if state == "degisti":
+        keep = home / ".claude" / "hafiza" / f"crontab.onceki-{stamp}"
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_text(existing, encoding="utf-8")
     put = subprocess.run(["crontab", "-"], input=new, text=True, capture_output=True)
     if put.returncode != 0:
         raise Vazgec(f"crontab yazılamadı: {put.stderr.strip()[:300]}")
-    return f"gece işi kuruldu: crontab satırı (her gün {hour:02d}:{minute:02d})"
+    return f"gece işi kuruldu: crontab satırı ({when})"
 
 
-def schedule(home: Path, hour: int, minute: int, dry: bool) -> str:
+def schedule(home: Path, hour: int, minute: int, dry: bool, overwrite: bool, stamp: str) -> str:
     if sys.platform == "darwin":
-        return schedule_launchd(home, hour, minute, dry)
+        return schedule_launchd(home, hour, minute, dry, overwrite, stamp)
     if sys.platform.startswith("linux"):
-        return schedule_cron(home, hour, minute, dry)
+        return schedule_cron(home, hour, minute, dry, overwrite, stamp)
     return "bu işletim sisteminde gece işi elle kurulur: " + cron_line(home, hour, minute, job_path(home))
 
 
@@ -393,7 +430,7 @@ def main(argv=None) -> int:
         else:
             if not dry:
                 (claude / "hafiza" / "log").mkdir(parents=True, exist_ok=True)
-            print("  " + schedule(home, hour, minute, dry))
+            print("  " + schedule(home, hour, minute, dry, a.overwrite, stamp))
 
         if hafiza_ready and not shutil.which("claude"):
             print("  UYARI    claude PATH'te yok: hafıza özetleri yazılamaz, gece işi her koşuda hata kaydeder.")
