@@ -91,9 +91,20 @@ def place(src: Path, dst: Path, overwrite: bool, dry: bool, stamp: str) -> str:
 
 
 def install_tree(src: Path, dst: Path, overwrite: bool, dry: bool, stamp: str) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {"kuruldu": [], "ayni": [], "farkli": [], "yazildi": []}
-    for f in repo_files(src):
-        target = dst if src.is_file() else dst / f.relative_to(src)
+    """Bir skill dizini ya da tek bir hook dosyası.
+
+    Hep ya da hiç: tek dosyası bile farklıysa ve --overwrite yoksa hiçbir dosya yazılmaz.
+    Eksikleri tamamlayıp farklıları bırakmak, yarısı senin yarısı deponun olan bir skill üretirdi.
+    """
+    pairs = [(f, dst if src.is_file() else dst / f.relative_to(src)) for f in repo_files(src)]
+    differs = [t for f, t in pairs if t.exists() and not filecmp.cmp(f, t, shallow=False)]
+    out: dict[str, list[str]] = {"kuruldu": [], "ayni": [], "farkli": [], "yazildi": [], "bekleyen": []}
+    if differs and not overwrite:
+        out["farkli"] = [str(t) for t in differs]
+        out["bekleyen"] = [str(t) for f, t in pairs if not t.exists()]
+        out["ayni"] = [str(t) for f, t in pairs if t.exists() and t not in differs]
+        return out
+    for f, target in pairs:
         out[place(f, target, overwrite, dry, stamp)].append(str(target))
     return out
 
@@ -338,18 +349,28 @@ def main(argv=None) -> int:
 
         print(f"ajan-duzeni kurulumu -> {claude}" + (" (kuru koşu)" if dry else ""))
         differing: list[str] = []
+        foreign: set[str] = set()
         for s in skills:
             r = install_tree(REPO / "skills" / s, claude / "skills" / s, a.overwrite, dry, stamp)
             differing += r["farkli"]
-            print(f"  skill {s}: {len(r['kuruldu'])} yeni, {len(r['ayni'])} aynı, "
-                  f"{len(r['yazildi'])} üzerine yazıldı, {len(r['farkli'])} farklı (dokunulmadı)")
+            if r["farkli"]:
+                foreign.add(s)
+                print(f"  skill {s}: sende farklı bir sürümü var ({len(r['farkli'])} dosya farklı, "
+                      f"{len(r['bekleyen'])} dosya eksik); hiçbir dosyasına dokunulmadı")
+            else:
+                print(f"  skill {s}: {len(r['kuruldu'])} yeni, {len(r['ayni'])} aynı, "
+                      f"{len(r['yazildi'])} üzerine yazıldı")
+        # Sende farklı sürümü duran bir skill'in hook'u bağlanmaz: o sürüm bu komutu tanımayabilir.
+        for h in [h for h in hooks if HOOKS[h][2] in foreign]:
+            print(f"  atlandı  hook {h}: {HOOKS[h][2]} skill'inin sende farklı bir sürümü var")
+            hooks.remove(h)
         for h in hooks:
             fname = HOOKS[h][1]
             if not fname:
                 continue
             r = install_tree(REPO / "hooks" / fname, claude / "hooks" / fname, a.overwrite, dry, stamp)
             differing += r["farkli"]
-            state = next(k for k, v in r.items() if v)
+            state = next(k for k in ("kuruldu", "ayni", "yazildi", "farkli") if r[k])
             print(f"  hook dosyası {fname}: " + {"kuruldu": "yeni", "ayni": "aynı", "yazildi": "üzerine yazıldı",
                                                "farkli": "farklı (dokunulmadı)"}[state])
         for f in differing:

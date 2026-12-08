@@ -128,6 +128,29 @@ class Kurulum(Ev):
         self.assertIn("FARKLI", p.stdout)
         self.assertIn(str(target), p.stdout)
 
+    def test_farkli_surumu_olan_skille_hic_dokunmaz(self):
+        mine = self.claude / "skills" / "find-session"
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text("# benim find-session'ım\n")
+        p = self.run_kur("--no-schedule")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sorted(x.name for x in mine.rglob("*")), ["SKILL.md"],
+                         "eksik dosyalar eklenmez: yarısı senin yarısı deponun bir skill olurdu")
+        self.assertIn("hiçbir dosyasına dokunulmadı", p.stdout)
+        self.assertTrue((self.claude / "skills" / "hafiza" / "SKILL.md").is_file(), "öteki skill'ler kurulur")
+        self.run_kur("--no-schedule", "--overwrite")
+        self.assertTrue((mine / "find-session.sh").is_file())
+        self.assertEqual(len(list(mine.glob("SKILL.md.onceki-*"))), 1)
+
+    def test_farkli_surumlu_skillin_hooku_baglanmaz(self):
+        mine = self.claude / "skills" / "hafiza"
+        mine.mkdir(parents=True)
+        (mine / "hafiza.sh").write_text("#!/bin/sh\n# eski sürüm\n")
+        p = self.run_kur("--no-schedule")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.commands("SessionStart"), [], "eski sürüm 'hook' komutunu tanımayabilir")
+        self.assertIn("atlandı  hook hafiza", p.stdout)
+
     def test_overwrite_eskisini_saklar(self):
         target = self.claude / "hooks" / "memory-index-guard.sh"
         target.parent.mkdir(parents=True)

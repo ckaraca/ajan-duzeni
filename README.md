@@ -89,7 +89,7 @@ cd ajan-duzeni
 [`kur.sh`](kur.sh) tekrar koşulabilir; ikinci koşu hiçbir şeyi değiştirmez.
 Üç söz verir:
 
-- **Sende farklı duran dosyaya dokunmaz.** Aynı adlı bir skill ya da hook'un kendi sürümün varsa farkı söyler ve geçer. `--overwrite` üzerine yazar; eskisi yanında `.onceki-*` adıyla kalır.
+- **Sende farklı duran dosyaya dokunmaz.** Aynı adlı bir skill ya da hook'un kendi sürümün varsa farkı söyler ve o skill'in hiçbir dosyasına dokunmadan geçer (yarısı senin yarısı deponun bir skill bırakmaz). `--overwrite` üzerine yazar; eskisi yanında `.onceki-*` adıyla kalır.
 - **`settings.json` dosyana yalnız ekler.** Var olan hook'ların, izinlerin ve ayarların yerinde kalır; bir hook zaten bağlıysa ikinci kez eklenmez. Değişiklikten önce yedeği alınır. Dosya okunamıyorsa hiçbir şey yazılmadan durur.
 - **Gece işini bir kez kurar.** Linux'ta `crontab` satırı, macOS'ta `launchd` işi (`com.ajan-duzeni.hafiza`). İkisi de `claude` ve `python3`'ün kurulum anındaki yerini `PATH`'e yazar.
 
