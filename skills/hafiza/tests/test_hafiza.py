@@ -182,6 +182,28 @@ class Hook(unittest.TestCase):
         finally:
             del os.environ["HAFIZA_JOB"]
 
+    def test_terfi_sayisi_kisaltilan_bolumden_sayilmaz(self):
+        # Bağlama giden metin kısaltılabilir; öneri sayısı bölümün tamamından sayılır.
+        import contextlib, io
+        ders = "uzun bir ders cümlesi " * 20
+        props = "\n".join(f"- **{i}. {ders}** · öneri: skill · g · kaynak: x" for i in range(12))
+        p = hafiza.WEEKLY_DIR / "2099-W01.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# Haftalık\n\n## Gün gün\n\n- g\n\n## Tekrar eden dersler: terfi önerileri\n\n"
+                     f"{props}\n\n## Açık kalanlar\n\n- yok\n", encoding="utf-8")
+        self.assertGreater(len(props), 4000)
+        out = io.StringIO()
+        real_stdin = sys.stdin
+        sys.stdin = io.StringIO("{}")
+        try:
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(hafiza.cmd_hook(None), 0)
+        finally:
+            sys.stdin = real_stdin
+            p.unlink()
+        ctx = json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Son haftalıkta 12 terfi önerisi bekliyor", ctx)
+
 
 if __name__ == "__main__":
     unittest.main()

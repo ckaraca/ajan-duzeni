@@ -61,6 +61,7 @@ cd ajan-duzeni
 # skill'ler
 mkdir -p ~/.claude/skills ~/.claude/hooks
 cp -r skills/hafiza skills/tdd-strict-tr skills/find-session ~/.claude/skills/
+cp -r skills/ikinci-goz ~/.claude/skills/   # isteğe bağlı: Antigravity CLI ve bubblewrap ister
 
 # hook'lar
 cp hooks/*.py hooks/*.sh ~/.claude/hooks/

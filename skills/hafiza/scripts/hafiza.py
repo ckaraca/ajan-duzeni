@@ -953,7 +953,8 @@ def cmd_hook(a) -> int:
         if weeklies:
             wmd = weeklies[-1].read_text(encoding="utf-8")
             lines.append(f"Son haftalık: {tilde(weeklies[-1])}\n{section(wmd, 'Gün gün', 2500)}")
-            props = section(wmd, "Tekrar eden dersler: terfi önerileri", 4000)
+            # Sayım bölümün tamamından: kısaltılmış metinden saymak eksik sayar.
+            props = section(wmd, "Tekrar eden dersler: terfi önerileri", sys.maxsize)
             n = len(re.findall(r"^- \*\*", props, re.M))
             if n:
                 lines.append(f"Son haftalıkta {n} terfi önerisi bekliyor (kurala, skill'e, hook'a ya da teste).")
