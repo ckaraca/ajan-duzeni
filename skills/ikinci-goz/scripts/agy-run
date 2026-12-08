@@ -4,19 +4,22 @@
 #
 # Neden isim alanı: agy başsız modda --sandbox ile bile çalışma alanı DIŞINDAKİ dosyaları
 # varsayılan olarak okuyabiliyor (ölçüm: üst dizine konan bir sır yemi okundu).
-# Yasak listesi bir kara listedir; burada $HOME ve /tmp boş tmpfs'tir, görünen tek proje
-# dizini --dir'dir. İsim alanı kurulamıyorsa agy HİÇ çalışmaz (fail-closed).
+# Yasak listesi bir kara listedir; burada $HOME, /home, /tmp ve /var/tmp boş tmpfs'tir, ortam
+# değişkenleri izin listesiyle temizlenir, görünen tek proje dizini --dir'dir. İsim alanı
+# kurulamıyorsa agy HİÇ çalışmaz (fail-closed).
+# Sınır: kök dosya sisteminin geri kalanı (/etc, /srv, /opt, /var) salt okunur görünür. Orada
+# sır tutuyorsan onları da --tmpfs ile gizle.
 #
 # Başarı çıkış koduna bağlı değildir: agy reddedilen bir araçta exit 0 + status SUCCESS +
 # boş yanıt dönebilir. Boş yanıt ya da dolu denied_actions = başarısız (exit 3).
 #
 # Kullanım:
-#   agy-run --dir <worktree> [--write] [--model argon|carbon|hydrogen|neon|flash|sonnet|opus]
+#   agy-run --dir <worktree> [--write] [--model hydrogen|neon|carbon|sonnet|opus]
 #           [--effort low|medium|high|xhigh] [--timeout <sn>] [--conversation <uuid>]
 #           (--prompt-file <dosya> | -- <istem metni>)
 # Çıktı: stdout = modelin yanıtı; stderr = model, süre, token, conversation_id.
 # --model aile adıdır, serbest model kimliği değildir (izin listesi aşağıda; adlar Aralık 2026,
-# her ay değişir). --effort verilmezse hydrogen için high, diğerleri için medium.
+# her ay değişir; güncel liste: agy models). --effort verilmezse hydrogen için high, diğerleri için medium.
 # Ortam: AGY_BIN (varsayılan ~/.local/bin/agy), AGY_HOME (varsayılan ~/.gemini/antigravity-cli).
 # Antigravity SSS'si: başka bir harness'tan alt ajan olarak çağırmak serbest; Antigravity girişini
 # ya da jetonunu üçüncü taraf yazılımda kullanmak yasak. Bu betik agy'nin kendisini çağırır.
@@ -50,14 +53,12 @@ if [ -z "$effort" ]; then
 fi
 case "$effort" in low|medium|high) ;; xhigh) case "$family" in hydrogen|neon) ;; *) die "--effort xhigh yalnız hydrogen ve neon için" ;; esac ;; *) die "--effort low|medium|high|xhigh olmalı" ;; esac
 case "$family" in
-  argon)  model_base="gemini-4-argon" ;;
   carbon) model_base="gemini-4-carbon" ;;
   hydrogen) model_base="gemini-4-hydrogen" ;;
   neon)   model_base="gemini-4-neon" ;;
-  flash)  model_base="gemini-3.8-flash" ;;
   sonnet) model_base="claude-sonnet-5-5" ;;
   opus)   model_base="claude-opus-5-5" ;;
-  *) die "--model argon|carbon|hydrogen|neon|flash|sonnet|opus olmalı" ;;
+  *) die "--model hydrogen|neon|carbon|sonnet|opus olmalı (agy models ile güncel listeye bak)" ;;
 esac
 if [ -n "$conversation" ]; then
   [[ "$conversation" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
@@ -120,6 +121,16 @@ done
 if [ "$write" = 1 ]; then dir_bind=(--bind "$dir" "$dir"); else dir_bind=(--ro-bind "$dir" "$dir"); fi
 
 model="$model_base-$effort"
+
+# agy üst sürecin ortamını görmez: jetonlar ve anahtarlar çoğu zaman ortam değişkenindedir.
+# Yalnız bu izin listesi geçer.
+env_args=(--clearenv --setenv HOME "$HOME" --setenv PATH "/usr/local/bin:/usr/bin:/bin" --setenv USER "${USER:-agy}")
+for v in LANG LC_ALL TERM TZ SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+  if [ -n "${!v:-}" ]; then env_args+=(--setenv "$v" "${!v}"); fi
+done
+# Başka kullanıcıların ev dizinleri ve ortak geçici dizinler de boş görünür.
+hide_args=(--tmpfs "$HOME" --tmpfs /tmp --tmpfs /var/tmp)
+case "$HOME" in /home/*) hide_args=(--tmpfs /home "${hide_args[@]}") ;; esac
 out="$(mktemp)"; err="$(mktemp)"
 trap 'rm -f "$out" "$err"' EXIT
 
@@ -127,7 +138,7 @@ set +e
 timeout --kill-after=30 "$((timeout_s + 60))" \
   "$bwrap_bin" \
     --ro-bind / / \
-    --tmpfs "$HOME" --tmpfs /tmp --dev /dev \
+    "${hide_args[@]}" --dev /dev "${env_args[@]}" \
     --unshare-pid --unshare-ipc --proc /proc --die-with-parent \
     --ro-bind "$AGY" "$AGY" \
     --bind "$AGY_HOME" "$AGY_HOME" \

@@ -14,6 +14,7 @@ Bu skill kodu başka bir model ailesine okutur; kararı yine kullanıcı verir.
 - Dışarıya yalnız **kod** gider. Veri, sır, `.env`, müşteri kaydı, günlük asla.
 - `--dir` her zaman bir git worktree'sinin köküdür, ana checkout değil. Betik git'in yok saydığı yerel sır dosyası (`secrets/`, `.env*`), `.ssh` ya da ev dizini görürse çalışmaz.
 - Varsayılan salt okunurdur. `--write` yalnız kullanıcı istediğinde.
+- agy, bubblewrap isim alanında koşar: `$HOME`, `/home`, `/tmp` ve `/var/tmp` boş görünür, ortam değişkenleri izin listesiyle temizlenir (jetonlar geçmez), yazılabilir tek yer agy'nin kendi ayar dizinidir. Kök dosya sisteminin geri kalanı (`/etc`, `/srv`, `/opt`, `/var`) salt okunur görünür; orada sır tutuyorsan betikteki `hide_args`'a ekle.
 - Bulgu tek modeldense önce doğrula; iki model aynı satırı gösterdiyse gerçek say ve teste yaz.
 
 ## Kullanım
