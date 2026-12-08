@@ -57,6 +57,47 @@ Aylık katman yalnız sentetik verilerle sınandı; ilk gerçek aylık özet Oca
 ```bash
 git clone https://github.com/ckaraca/ajan-duzeni
 cd ajan-duzeni
+./kur.sh --dry-run   # ne yapacağını söyler, hiçbir şey yazmaz
+./kur.sh
+```
+
+[`kur.sh`](kur.sh) tekrar koşulabilir; ikinci koşu hiçbir şeyi değiştirmez.
+Üç söz verir:
+
+- **Sende farklı duran dosyaya dokunmaz.** Aynı adlı bir skill ya da hook'un kendi sürümün varsa farkı söyler ve geçer. `--overwrite` üzerine yazar; eskisi yanında `.onceki-*` adıyla kalır.
+- **`settings.json` dosyana yalnız ekler.** Var olan hook'ların, izinlerin ve ayarların yerinde kalır; bir hook zaten bağlıysa ikinci kez eklenmez. Değişiklikten önce yedeği alınır. Dosya okunamıyorsa hiçbir şey yazılmadan durur.
+- **Gece işini bir kez kurar.** Linux'ta `crontab` satırı, macOS'ta `launchd` işi (`com.ajan-duzeni.hafiza`). İkisi de `claude` ve `python3`'ün kurulum anındaki yerini `PATH`'e yazar.
+
+| Seçenek | Ne yapar |
+|---|---|
+| `--skills all` ya da liste | Hangi skill'ler kurulur. Varsayılan: `hafiza`, `tdd-strict-tr`, `find-session`. `ikinci-goz` Antigravity CLI ve bubblewrap ister. |
+| `--hooks all`, `none` ya da liste | Hangi hook'lar kopyalanır ve bağlanır: `hafiza`, `codex-parallel-guard`, `heavy-job-warn`, `secret-guard`, `memory-index-guard`. Varsayılan hepsi. |
+| `--no-schedule` | Gece işini kurmaz. |
+| `--time SS:DD` | Gece işinin saati. Varsayılan `03:00`. |
+| `--overwrite` | Farklı duran dosyanın üzerine yazar, eskisini saklar. |
+
+Hook'ların ortam değişkenleri her hook'un başında ve [`hooks/settings.example.json`](hooks/settings.example.json) içindeki `env` bloğunda yazılıdır; `kur.sh` bu bloğu kendiliğinden yazmaz.
+`heavy-job-warn.py`, `HEAVY_WARN_HOSTS` boşken susar; uyarmasını istediğin makinenin adını ver.
+
+macOS'ta gece işi `cron` ile değil `launchd` ile kurulur: kapağı kapalı bir dizüstünde `cron` kaçan koşuyu yapmaz, `launchd` makine uyanınca yapar.
+
+### Geçmiş günler
+
+Kayıtlar ilk koşunun gününden başlar (`~/.claude/hafiza/baslangic`).
+Geçmiş günleri de yazmak istersen, transkriptler duruyorsa, o dosyaya daha eski bir tarih yaz ve günlükleri üret:
+
+```bash
+mkdir -p ~/.claude/hafiza && echo 2026-12-01 > ~/.claude/hafiza/baslangic
+~/.claude/skills/hafiza/hafiza.sh daily --catchup 14
+```
+
+### Elle kurulum
+
+`kur.sh`'ın yaptığı adımlar:
+
+```bash
+git clone https://github.com/ckaraca/ajan-duzeni
+cd ajan-duzeni
 
 # skill'ler
 mkdir -p ~/.claude/skills ~/.claude/hooks
@@ -79,13 +120,7 @@ mkdir -p ~/.claude/hafiza/log
 ~/.claude/skills/hafiza/hafiza.sh status
 ```
 
-Kayıtlar ilk koşunun gününden başlar (`~/.claude/hafiza/baslangic`).
-Geçmiş günleri de yazmak istersen, transkriptler duruyorsa, o dosyaya daha eski bir tarih yaz ve günlükleri üret:
-
-```bash
-mkdir -p ~/.claude/hafiza && echo 2026-12-01 > ~/.claude/hafiza/baslangic
-~/.claude/skills/hafiza/hafiza.sh daily --catchup 14
-```
+macOS'ta `crontab` satırı yerine `~/Library/LaunchAgents/` altına bir `launchd` işi yaz; `./kur.sh --dry-run` hangi dosyayı yazacağını söyler.
 
 Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-session testleri ve kalkan örneği), `claude` CLI (hafıza özetleri).
 `ikinci-goz` ayrıca Antigravity CLI ve `bubblewrap` ister.
@@ -95,6 +130,7 @@ Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-ses
 ```bash
 python3 -m unittest discover -s skills/hafiza/tests
 python3 -m unittest discover -s hooks/tests
+python3 -m unittest discover -s kurulum/tests
 node skills/find-session/scripts/__tests__/index.js
 node --test sablonlar/kalkan-testi/kalkan.test.mjs
 ```
