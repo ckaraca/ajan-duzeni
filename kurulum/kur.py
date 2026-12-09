@@ -83,12 +83,13 @@ EXEC = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
 def compare(src: Path, dst: Path) -> str:
     """Hedef depodaki dosyaya göre ne durumda? yok | ayni | izin | farkli.
 
-    Hedef bir bağsa (gösterdiği yer olmasa bile) farklı sayılır: içinden yazılırsa bağın
-    gösterdiği dosya, belki ~/.claude dışında bir dosya, ezilirdi. `izin`: içerik aynı ama
-    depoda çalıştırılabilir olan dosyanın çalıştırma izni sende yok.
+    Hedef bir bağsa ve gösterdiği dosya depodakiyle aynıysa `ayni` sayılır (hiçbir şey yazılmaz);
+    değilse, ya da gösterdiği yer yoksa, farklı sayılır: içinden yazılırsa bağın gösterdiği dosya,
+    belki ~/.claude dışında bir dosya, ezilirdi. `izin`: içerik aynı ama depoda çalıştırılabilir
+    olan dosyanın çalıştırma izni sende yok.
     """
     if os.path.islink(dst):
-        return "farkli"
+        return "ayni" if dst.is_file() and filecmp.cmp(src, dst, shallow=False) else "farkli"
     if not os.path.lexists(dst):
         return "yok"
     if not dst.is_file() or not filecmp.cmp(src, dst, shallow=False):

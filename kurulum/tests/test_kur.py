@@ -265,6 +265,15 @@ class Kurulum(Ev):
         self.assertEqual(len(kept), 1)
         self.assertTrue(kept[0].is_symlink(), "bağın kendisi saklanır")
 
+    def test_depodakiyle_ayni_dosyayi_gosteren_bag_ayni_sayilir(self):
+        hooks = self.claude / "hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "secret-guard.py").symlink_to(REPO / "hooks" / "secret-guard.py")
+        p = self.run_kur("--no-schedule")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("FARKLI", p.stdout)
+        self.assertTrue((hooks / "secret-guard.py").is_symlink())
+
     def test_yarida_kalan_kopya_sonraki_kurulumu_durdurmaz(self):
         def small_files():
             resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))

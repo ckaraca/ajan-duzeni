@@ -423,9 +423,9 @@ class Esitleme(unittest.TestCase):
         (self.remote / "not-0.md").unlink()
         (self.remote / "not-0.md").symlink_to(self.secret())
         rc, out = self.run_sync()
-        self.assertEqual(rc, 1, out)
         self.assertEqual(self.read(self.local, "not-0.md"), before, "değişmemiş yerel not silinmemeli")
         self.assertTrue((self.state("ortak") / "not-0.md").exists(), "ortak sürüm de yerinde kalır")
+        self.assertEqual(rc, 1, out)
         self.assertTrue((self.remote / "not-0.md").is_symlink())
         self.assertIn("not-0.md", self.state("DIKKAT.md").read_text(encoding="utf-8"))
         rc, out = self.run_sync("--dry-run")
@@ -439,12 +439,12 @@ class Esitleme(unittest.TestCase):
         os.link(self.secret(), self.remote / "not-1.md")
         os.link(self.secret_two(), self.remote / "yeni-sabit.md")
         rc, out = self.run_sync()
-        self.assertEqual(rc, 1, out)
         self.assertEqual(self.read(self.local, "not-1.md"), before)
         self.assertFalse((self.local / "yeni-sabit.md").exists())
         for secret in ("GİZLİ-İÇERİK", "İKİNCİ-GİZLİ"):
             self.assertNotIn(secret, self.everything_under(self.local))
             self.assertNotIn(secret, self.everything_under(self.tmp / "durum"))
+        self.assertEqual(rc, 1, out)
         dikkat = self.state("DIKKAT.md").read_text(encoding="utf-8")
         self.assertIn("not-1.md", dikkat)
         self.assertIn("yeni-sabit.md", dikkat)
@@ -463,9 +463,9 @@ class Esitleme(unittest.TestCase):
         (self.remote / "machine-context.md").write_text("ÖTEKİ-MAKİNE\n")
         (self.local / "not-0.md").write_text(note("not-0", "değişti"))  # yedek alınsın
         rc, out = self.run_sync()
-        self.assertEqual(rc, 0, out)
         for text in ("ALT-DİZİN", "GİZLİ-DOSYA", "MD-DEĞİL", "ÖTEKİ-MAKİNE"):
             self.assertNotIn(text, self.everything_under(self.state("uzak")), text)
+        self.assertEqual(rc, 0, out)
         remote_backup = list(self.state("yedekler").glob("*-sunucu.tgz"))
         self.assertEqual(len(remote_backup), 1)
         with tarfile.open(remote_backup[0]) as tar:
@@ -487,8 +487,8 @@ class Esitleme(unittest.TestCase):
 
         self.patch(sync, "plan", plan)
         rc, out = self.run_sync()
-        self.assertEqual(rc, 3, out)
         self.assertIn("kullanıcı o arada yazdı", self.read(self.local, "not-1.md"))
+        self.assertEqual(rc, 3, out)
         self.assertIn("yeniden koş", self.state("DIKKAT.md").read_text(encoding="utf-8"))
 
     def test_plan_ile_silme_arasinda_degisen_yerel_not_silinmez(self):
@@ -503,8 +503,9 @@ class Esitleme(unittest.TestCase):
 
         self.patch(sync, "plan", plan)
         rc, out = self.run_sync()
-        self.assertEqual(rc, 3, out)
+        self.assertTrue((self.local / "not-2.md").exists(), "o arada yazılan not silinmemeli")
         self.assertIn("kullanıcı o arada yazdı", self.read(self.local, "not-2.md"))
+        self.assertEqual(rc, 3, out)
 
     def test_gonderimden_sonra_yapilan_yerel_duzenleme_kaybolmaz(self):
         """Ortak sürüm yerel dosyadan yeniden okunursa o arada yazılan düzenleme ortak sayılır ve
@@ -541,8 +542,8 @@ class Esitleme(unittest.TestCase):
         (self.local / "not-0.md").write_text(note("not-0", "yerelde değişti"))
         self._remote_changes_before_commit("not-0.md", "uzakta son anda yazıldı\n")
         rc, out = self.run_sync()
-        self.assertEqual(rc, 3, out)
         self.assertEqual(self.read(self.remote, "not-0.md"), "uzakta son anda yazıldı\n")
+        self.assertEqual(rc, 3, out)
         self.assertEqual([p.name for p in self.remote.iterdir() if p.name.startswith(".")], [],
                          "gönderilen geçici dosya geride kalmaz")
 
@@ -551,8 +552,9 @@ class Esitleme(unittest.TestCase):
         (self.local / "not-0.md").unlink()
         self._remote_changes_before_commit("not-0.md", "uzakta son anda yazıldı\n")
         rc, out = self.run_sync()
-        self.assertEqual(rc, 3, out)
+        self.assertTrue((self.remote / "not-0.md").exists(), "son anda yazılan uzak not silinmemeli")
         self.assertEqual(self.read(self.remote, "not-0.md"), "uzakta son anda yazıldı\n")
+        self.assertEqual(rc, 3, out)
 
     # --- kuru koşu ve durum dosyaları ---------------------------------------------
 
@@ -609,7 +611,7 @@ class Esitleme(unittest.TestCase):
             files = [m.name for m in tar.getmembers() if m.isfile()]
         self.assertIn("./not-0.md", files)
 
-    def test_yedekler_yalniz_sahibince_okunur_ve_birbirini_ezmez(self):
+    def test_ayni_saniyedeki_yedekler_birbirini_ezmez(self):
         self.seeded()
         c = sync.Cift("deneme")
         fixed = datetime.datetime(2026, 1, 2, 3, 4, 5)
@@ -620,16 +622,24 @@ class Esitleme(unittest.TestCase):
                 return fixed
 
         self.patch(sync, "datetime", types.SimpleNamespace(datetime=Saat))
-        old = os.umask(0o022)
-        self.addCleanup(os.umask, old)
         c.backup(self.local, "dizustu")
         (self.local / "not-0.md").write_text(note("not-0", "değişti"))
         c.backup(self.local, "dizustu")
         archives = sorted(self.state("yedekler").glob("*.tgz"))
         self.assertEqual(len(archives), 2, "aynı saniyedeki ikinci yedek ilkini ezmemeli")
+
+    def test_yedekler_yalniz_sahibince_okunur(self):
+        self.seeded()
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        (self.local / "not-0.md").write_text(note("not-0", "değişti"))
+        rc, out = self.run_sync()
+        archives = sorted(self.state("yedekler").glob("*.tgz"))
+        self.assertEqual(len(archives), 2, out)
         for a in archives:
             self.assertEqual(a.stat().st_mode & 0o077, 0, a.name)
         self.assertEqual(self.state("yedekler").stat().st_mode & 0o077, 0)
+        self.assertEqual(rc, 0, out)
 
     # --- init --force -------------------------------------------------------------
 
@@ -640,9 +650,13 @@ class Esitleme(unittest.TestCase):
         fd = os.open(self.state(".kilit"), os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX)
+        real_rmtree = shutil.rmtree
+        rebuilt = []
+        self.patch(sync.shutil, "rmtree", lambda p, *a, **k: (rebuilt.append(str(p)), real_rmtree(p, *a, **k)))
         rc, out = self.init("--force")
-        self.assertEqual(rc, 3, out)
+        self.assertFalse([p for p in rebuilt if "ortak" in p], "kilit tutulurken ortak sürüm silinmemeli")
         self.assertEqual(sorted(p.name for p in self.state("ortak").iterdir()), before)
+        self.assertEqual(rc, 3, out)
 
     def test_yarida_kalan_init_sonrasi_esitleme_durur(self):
         self.seeded()
@@ -737,6 +751,58 @@ class Esitleme(unittest.TestCase):
         os.utime(self.state("son-basari"), (old, old))
         msg = json.loads(self.hook())["hookSpecificOutput"]["additionalContext"]
         self.assertIn("3 günden uzun", msg)
+
+
+@unittest.skipUnless(shutil.which("rsync") and shutil.which("git"), "rsync ve git ister")
+class SahteSsh(Esitleme):
+    """Gerçek ayarın yolu: `uzak` dolu, `uzak_dizin` ev dizinine göre. ssh sahtedir: seçenekleri ve
+    makine adını atar, komutu sahte bir "uzak ev dizininde" koşar. Ağa çıkmaz."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote_home = self.tmp / "uzak-ev"
+        shutil.rmtree(self.remote)
+        self.remote = self.remote_home / ".claude" / "projects" / "-ev-proje" / "memory"
+        self.remote.mkdir(parents=True)
+        fake = self.tmp / "sahte-bin"
+        fake.mkdir()
+        self.ssh_log = self.tmp / "ssh-cagrildi"
+        (fake / "ssh").write_text(
+            "#!/bin/sh\n"
+            f"echo \"$@\" >> '{self.ssh_log}'\n"
+            "while [ $# -gt 0 ]; do case \"$1\" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done\n"
+            f"[ -f '{self.tmp}/ssh-kapali' ] && {{ echo 'ssh: connect: Connection refused' >&2; exit 255; }}\n"
+            "shift\n"
+            f"cd '{self.remote_home}' || exit 255\n"
+            "exec sh -c \"$*\"\n")
+        (fake / "ssh").chmod(0o755)
+        self.addCleanup(os.environ.__setitem__, "PATH", os.environ["PATH"])
+        os.environ["PATH"] = f"{fake}:{os.environ['PATH']}"
+
+    def init(self, *extra):
+        return self.run_sync("init", "--name", "deneme", "--local", str(self.local), "--remote", "sunucu",
+                             "--remote-dir", ".claude/projects/-ev-proje/memory",
+                             "--local-label", "dizustu", "--remote-label", "sunucu", *extra)
+
+    def test_sahte_ssh_gercekten_kullanilir(self):
+        self.seeded()
+        (self.local / "not-0.md").write_text(note("not-0", "yerelde değişti"))
+        self.run_sync()
+        calls = self.ssh_log.read_text()
+        self.assertIn("sunucu sh", calls)
+        self.assertIn("rsync --server", calls)
+
+    def test_ulasilamayan_ssh_kod_4(self):
+        self.seeded()
+        (self.tmp / "ssh-kapali").touch()
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 4, out)
+        self.assertFalse(self.state("DIKKAT.md").exists())
+
+    # Testlerden yalnız uzak dizini doğrudan işaret eden ya da uzak'ı silenler burada anlamsızdır.
+    test_ulasilamayan_uzak_sessiz_kodla_cikar = None
+    test_ayni_adli_iki_taraf_reddedilir = None
+    test_takilan_aktarim_kilidi_birakir = None
 
 
 class Girdi(unittest.TestCase):
