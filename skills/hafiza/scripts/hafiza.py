@@ -1251,6 +1251,8 @@ def push_records(u: dict) -> str:
             private_dir(f.parent)
             f.write_bytes(outbox[r])
             os.chmod(f, 0o600)  # kayıtlar yalnız sahibince okunur; -p bu izni uyduya taşır
+        for d, _, _ in os.walk(tmp / "giden"):
+            os.chmod(d, 0o700)  # -p ara dizinlerin iznini de taşır
         (tmp / "liste").write_text("\n".join(send) + "\n", encoding="utf-8")
         run_rsync(["-p", f"--files-from={tmp / 'liste'}", f"{tmp / 'giden'}/", f"{host}:{base}/"])
     finally:

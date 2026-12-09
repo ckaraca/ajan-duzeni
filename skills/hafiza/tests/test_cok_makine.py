@@ -186,6 +186,8 @@ class IkiMakine(unittest.TestCase):
         self.assertEqual((there / "uzak" / "dizustu" / "gunluk" / "2026-03-10.md").read_text(encoding="utf-8"), own)
         for sent_file in (there / "haftalik" / f"{WEEK}.md", there / "uzak" / "dizustu" / "gunluk" / "2026-03-10.md"):
             self.assertEqual(stat.S_IMODE(sent_file.stat().st_mode), 0o600, sent_file)   # yalnız sahibi okur
+        for sent_dir in (there / "uzak", there / "uzak" / "dizustu", there / "uzak" / "dizustu" / "gunluk"):
+            self.assertEqual(stat.S_IMODE(sent_dir.stat().st_mode), 0o700, sent_dir)
         kept = list((there / "haftalik").glob(f"{WEEK}.md.onceki-*"))
         self.assertEqual([k.read_text(encoding="utf-8") for k in kept], ["uydunun eski haftalığı\n"])
         self.assertEqual(self.run_cli("ana", "verify").returncode, 0)
