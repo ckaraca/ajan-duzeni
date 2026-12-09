@@ -32,8 +32,11 @@ Hepsi `~/.claude/skills/hafiza/hafiza.sh <komut>` ile (cron'un dar PATH'ini o d�
 - `harvest --date YYYY-AA-GG`: bir günün oturumlarını listeler, hiçbir şey yazmaz.
 - `daily [--date YYYY-AA-GG]`: tarih verilmezse son 7 günün eksiklerini yazar. Var olan günlüğe dokunmaz; `--force` eskisini `.onceki-*` adıyla saklayıp yeniden yazar.
 - `weekly [--week YYYY-Www]`, `monthly [--month YYYY-AA]`: varsayılan geçen hafta ve geçen ay.
-- `verify`: yazılmış her günlüğü transkriptlerden yeniden hasat eder; oturum ve söz sayısı tutmazsa söyler.
-- `all`: gece işi. Eksik günlükler, vadesi gelen haftalık ve aylık.
+- `verify`: yazılmış her günlüğü transkriptlerden yeniden hasat eder; oturum ve söz sayısı tutmazsa söyler. Başka makineden gelen kopyada yalnız başlığı denetler.
+- `all`: gece işi. Eksik günlükler, vadesi gelen haftalık ve aylık; ana makinede ayrıca uydulardan çekme ve uydulara gönderme.
+- `pull`, `push`: yalnız ana makinede; gece işinin çekme ve gönderme adımını tek başına koşar.
+
+Birden çok defter varsa komut hepsinde sırayla koşar; `hafiza.sh --defter <ad> <komut>` tek deftere indirir.
 
 ## Kurallar
 
@@ -42,15 +45,59 @@ Hepsi `~/.claude/skills/hafiza/hafiza.sh <komut>` ile (cron'un dar PATH'ini o d�
 - Haftalıktaki "terfi önerileri" öneridir. Bir dersi kurala, skill'e, hook'a ya da teste terfi ettirmek kullanıcının kararıdır; öneriyi göster, kendin uygulama.
 - Kayıtlar yereldir: kişisel ve müşteri bilgisi içerebilir. Hiçbir dış servise, herkese açık depoya ya da sunuma kopyalama.
 
+## Birden çok iş, birden çok makine
+
+`~/.claude/hafiza/ayar.json` yoksa bu bölüm geçerli değildir: tek kayıt ağacı, bu makinenin bütün projeleri.
+
+**Defter** kayıtları işe göre ayırır. Bir defter bir dizin öneki listesidir; günlüğüne yalnız o dizinlerde açılmış oturumlar girer ve oturum hook'u yalnız o dizinlerde açılan oturuma o defterin özetini verir. Başka işin oturumu hiçbir özet almaz. Önekler örtüşemez: bir oturum tek deftere düşer, hiçbir deftere düşmeyen oturum kaydedilmez.
+
+**Roller** defter başınadır:
+
+| Rol | Gece işi |
+|---|---|
+| `tek` (varsayılan) | Günlük, haftalık, aylık; kimseyle konuşmaz. |
+| `uydu` | Yalnız kendi günlüğünü yazar. Haftalık ve aylık ana makineden gelir. |
+| `ana` | Kendi günlükleri, uyduların günlüklerini çekme, birleşik haftalık ve aylık, sonra özetleri ve kendi günlüklerini uydulara gönderme. |
+
+Ana makine, ötekine SSH ile ulaşabilen makinedir (dizüstü sunucuya bağlanır, tersi olmaz). Uyduda yalnız `{"makine": "...", "rol": "uydu"}` yazan bir ayar ve bu skill durur.
+
+```json
+{ "makine": "dizustu",
+  "defterler": {
+    "is": { "onekler": ["~/is"], "dizin": ".", "rol": "ana",
+            "uydular": [ { "ad": "sunucu", "ssh": "sunucu", "yol": ".claude/hafiza" } ] },
+    "ozel": { "onekler": ["~/ozel", "~/Belgeler/yazi"] } } }
+```
+
+- `dizin`: defterin kökü. `"."` var olan `~/.claude/hafiza/kayitlar` ağacını bu deftere verir (en çok bir defter); yazılmazsa `defterler/<ad>/` olur.
+- `yol`: uydudaki defter kökü (içinde `kayitlar/` olan dizin), uydunun ana dizinine göre.
+- Defter tanımlamadan da iki makine kurulur: `{"makine": "...", "rol": "ana", "uydular": [...]}`.
+
+Yerleşim (ana makinede; uyduda aynısı, `uzak/` altında ana makinenin günlükleri durur):
+
+```text
+kayitlar/
+  gunluk/YYYY-AA-GG.md                bu makinenin günlüğü
+  uzak/<makine>/gunluk/YYYY-AA-GG.md  öteki makinenin günlüğü, salt okunur kopya
+  haftalik/  aylik/                   birleşik özetler
+```
+
+- Birleşik haftalıkta kaynak `gün@makine` biçimindedir; "Gün gün" satırı o günün her makinedeki günlüğüne bağlantı verir. Uzak günlükteki transkript yolu o makinededir, burada açılmaz.
+- Geç gelen günlük: haftalık, yazıldığı andaki kaynaklarının özetini başlığında taşır. Sonradan bir günlük gelirse ya da uydu bir günü yeniden üretirse gece işi son beş haftanın haftalığını kendiliğinden yeniden üretir (eskisi `.onceki-*` olarak kalır); daha eskisini `status` söyler, sen `weekly --week ... --force` koşarsın.
+- Gelen kopyanın üzerine yazılmaz. Adı `YYYY-AA-GG.md` olmayan, bağ olan, hafiza günlük başlığı taşımayan ya da başlığı dosya adını ve makineyi tutmayan dosya alınmaz. Başka saat dilimiyle kesilmiş gün birleştirilmez.
+- Ulaşılamayan uydu ana makinenin kendi günlüğünü ve özetini durdurmaz; üç gün günlük gelmezse oturum başında söylenir. Uyduda vadesi gelen özet iki gün gelmezse orada söylenir.
+- Defterin kayıtları o defterin uydularına gider: günlükler kullanıcının sözlerini aynen taşır. Bir işi başka makineye göndermek istemiyorsan onu ayrı deftere koy ve o deftere uydu yazma.
+- İki makinenin gece işini aynı dakikaya koyma: uydu önce yazsın (örneğin uydu 03:00, ana 03:30).
+
 ## Nasıl çalışır
 
-- Hasat deterministiktir: `~/.claude/projects/` altında kullanıcının ana dizinine ait bütün projelerin transkriptlerini okur, günü İstanbul saatine göre keser. Kullanıcının sözü `promptSource` alanı dolu ve `system` olmayan, `isMeta` ve `isSidechain` taşımayan kayıttır; görev bildirimleri ve ajan mesajları söz sayılmaz.
+- Hasat deterministiktir: `~/.claude/projects/` altında kullanıcının ana dizinine ait bütün projelerin (defter tanımlıysa yalnız defterin öneklerindeki projelerin) transkriptlerini okur, günü İstanbul saatine göre keser. Kullanıcının sözü `promptSource` alanı dolu ve `system` olmayan, `isMeta` ve `isSidechain` taşımayan kayıttır; görev bildirimleri ve ajan mesajları söz sayılmaz.
 - Kayıpsızlığı model değil betik sağlar: oturum listesi, saatler, transkript yolu ve sözler betikten yazılır; model (`claude -p`, araçsız, MCP'siz, `~/.claude/hafiza/calisma` dizininde ve `HAFIZA_JOB=1` ile) yalnız özet alanlarını doldurur. Yazmadan önce dosyadaki oturum ve söz sayısı hasatla karşılaştırılır; tutmazsa dosya yazılmaz.
-- Haftalık ve aylık, modelin gösterdiği her kaynağı denetler: var olmayan bir güne ya da haftaya dayanan satır yazılmaz.
+- Haftalık ve aylık, modelin gösterdiği her kaynağı denetler: var olmayan bir güne ya da haftaya dayanan satır yazılmaz. Model hiçbir satırda geçerli kaynak gösteremediyse özet hiç yazılmaz ve iş hata verir.
 - SessionStart hook'u (`hafiza.sh hook`) her oturuma son haftalığın "Gün gün" bölümünü ve son günlüğün özetini ekler. Dünün günlüğü yoksa, gece işi hata verdiyse ya da vadesi geçmiş bir özet varsa bunu kullanıcıya da gösterir. Hook hiçbir durumda oturumu durdurmaz.
 
 ## Ortam değişkenleri
 
-`HAFIZA_HOME` (kayıt kökü), `HAFIZA_MODEL_DAILY` (varsayılan `sonnet`), `HAFIZA_MODEL_ROLLUP` (varsayılan `opus`), `HAFIZA_TZ` (varsayılan `Europe/Istanbul`), `HAFIZA_TRANSCRIPT_PREFIX` (hangi proje dizinleri okunur; varsayılan ana dizinin kodlanmış adı), `HAFIZA_FAKE_MODEL=1` (test: model çağrılmaz).
+`HAFIZA_HOME` (kayıt kökü), `HAFIZA_MODEL_DAILY` (varsayılan `sonnet`), `HAFIZA_MODEL_ROLLUP` (varsayılan `opus`), `HAFIZA_TZ` (varsayılan `Europe/Istanbul`), `HAFIZA_TRANSCRIPT_PREFIX` (hangi proje dizinleri okunur; varsayılan ana dizinin kodlanmış adı; defter tanımlıysa yok sayılır), `HAFIZA_SSH` (varsayılan `ssh`), `HAFIZA_FAKE_MODEL=1` ve `HAFIZA_NOW` (test: model çağrılmaz, saat sabitlenir).
 
 Günlük kayıt: `~/.claude/hafiza/log/hafiza.log`. Durum: `~/.claude/hafiza/durum.json`.
