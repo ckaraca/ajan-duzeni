@@ -23,6 +23,7 @@ FAKE_SSH = """#!/bin/sh
 while [ "$1" = "-o" ]; do shift 2; done
 host="$1"; shift
 [ "$host" = "ulasilmaz" ] && { echo "ssh: connect to host ulasilmaz: timed out" >&2; exit 255; }
+[ -d "$SAHTE_UZAK_EV-$host" ] && SAHTE_UZAK_EV="$SAHTE_UZAK_EV-$host"
 cd "$SAHTE_UZAK_EV" || exit 255
 HOME="$SAHTE_UZAK_EV" exec sh -c "$*"
 """
@@ -80,9 +81,11 @@ class IkiMakine(unittest.TestCase):
         home.mkdir(parents=True, exist_ok=True)
         (home / "ayar.json").write_text(json.dumps(cfg), encoding="utf-8")
 
-    def run_cli(self, who: str, *args, stdin: str = "", now: str = NOW, prefix: str = "-srv"):
+    def run_cli(self, who: str, *args, stdin: str = "", now: str = NOW, prefix: str = "-srv", **extra):
         home, proj = (self.ana_home, self.ana_proj) if who == "ana" else (self.uydu_home, self.uydu_proj)
-        env = dict(os.environ, HAFIZA_HOME=str(home), CLAUDE_PROJECTS_DIR=str(proj), HAFIZA_FAKE_MODEL="1",
+        if who not in ("ana", "uydu"):   # ikinci uydu: kendi ev dizini
+            home, proj = Path(who) / ".claude" / "hafiza", Path(who) / "projects"
+        env = dict(os.environ, **extra, HAFIZA_HOME=str(home), CLAUDE_PROJECTS_DIR=str(proj), HAFIZA_FAKE_MODEL="1",
                    HAFIZA_TZ="Europe/Istanbul", HAFIZA_NOW=now, HAFIZA_SSH=str(self.ssh),
                    SAHTE_UZAK_EV=str(self.uydu_ev), HAFIZA_TRANSCRIPT_PREFIX=prefix)
         env.pop("HAFIZA_JOB", None)
@@ -245,7 +248,7 @@ class IkiMakine(unittest.TestCase):
         self.assertTrue((self.ana_home / "kayitlar" / "gunluk" / "2026-03-10.md").exists())
         self.assertTrue((self.ana_home / "kayitlar" / "haftalik" / f"{WEEK}.md").exists())
         status = self.run_cli("ana", "status").stdout
-        self.assertIn("Son uzak:sunucu işi hata verdi", status)
+        self.assertIn("Son uzak:sunucu:cek işi hata verdi", status)
         hook = json.loads(self.run_cli("ana", "hook", stdin=json.dumps({"cwd": "/ev/is"})).stdout)
         self.assertIn("uzak:sunucu", hook["systemMessage"])
 
@@ -294,6 +297,83 @@ esac
                                for p in self.ana.rglob("*") if p.is_file())
         self.assertNotIn("GIZLI", everything)
         self.assertEqual([p.name for p in self.root.rglob("kacak.md")], ["kacak.md"])
+
+    def test_olmayan_takvim_gunu_ve_asiri_buyuk_dosya(self):
+        self.assertEqual(self.run_cli("uydu", "all").returncode, 0)
+        g = self.uydu_home / "kayitlar" / "gunluk"
+        good = (g / "2026-03-10.md").read_text(encoding="utf-8")
+        (g / "2026-13-45.md").write_text(good.replace("tarih: 2026-03-10", "tarih: 2026-13-45"))
+        (g / "2026-03-08.md").write_text(good.replace("tarih: 2026-03-10", "tarih: 2026-03-08") + "x" * 200_000)
+        r = self.run_cli("ana", "all", HAFIZA_REMOTE_FILE_MAX="100000")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rdir = self.ana_home / "kayitlar" / "uzak" / "sunucu" / "gunluk"
+        self.assertFalse((rdir / "2026-13-45.md").exists())
+        self.assertFalse((rdir / "2026-03-08.md").exists())
+        self.assertTrue((rdir / "2026-03-10.md").exists())        # sağlam olanlar yine alındı
+        self.assertNotIn("xxxxxxxxxx", "".join(p.read_text(errors="replace") for p in self.ana.rglob("*") if p.is_file()))
+        status = self.run_cli("ana", "status", HAFIZA_REMOTE_FILE_MAX="100000")
+        self.assertEqual(status.returncode, 0, status.stderr)     # olmayan gün durumu ve hook'u çökertmez
+        self.assertIn("2026-03-08.md (çok büyük)", status.stdout)
+        self.assertIn("2026-13-45.md (ad gerçek bir takvim günü değil)", status.stdout)
+        self.assertIn("Hafıza kayıtları", self.run_cli("ana", "hook", stdin=json.dumps({"cwd": "/ev/is"})).stdout)
+
+    def test_yarida_kalan_gonderim_uydudaki_kaydi_yerinden_etmez(self):
+        old = self.uydu_home / "kayitlar" / "haftalik" / f"{WEEK}.md"
+        old.parent.mkdir(parents=True)
+        old.write_text("uydunun eski haftalığı\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("uydu", "all").returncode, 0)
+        broken = self.root / "kesik-ssh"
+        broken.write_text(FAKE_SSH.replace('HOME="$SAHTE_UZAK_EV" exec sh -c "$*"',
+                                           'case "$*" in *yerles*) exit 1 ;; esac\nHOME="$SAHTE_UZAK_EV" exec sh -c "$*"'))
+        broken.chmod(0o755)
+        good, self.ssh = self.ssh, broken
+        self.assertEqual(self.run_cli("ana", "all").returncode, 0)
+        self.assertEqual(old.read_text(encoding="utf-8"), "uydunun eski haftalığı\n")
+        self.assertEqual(list(old.parent.glob("*.onceki-*")), [])
+        # çekme başarılı, gönderme başarısız: biri ötekinin hatasını örtmez
+        status = self.run_cli("ana", "status").stdout
+        self.assertIn("Son uzak:sunucu:gonder işi hata verdi", status)
+        self.assertNotIn("uzak:sunucu:cek işi hata", status)
+        self.ssh = good
+        self.assertEqual(self.run_cli("ana", "push").returncode, 0)
+        self.assertIn("2026-03-10@sunucu", old.read_text(encoding="utf-8"))
+        self.assertEqual(len(list(old.parent.glob("*.onceki-*"))), 1)
+        self.assertFalse((self.uydu_home / "kayitlar" / ".hafiza-gelen").exists())
+        self.assertNotIn("uzak:sunucu:gonder işi hata", self.run_cli("ana", "status").stdout)
+
+    def test_iki_uydu_birbirinin_gunlugunu_de_alir(self):
+        ikinci = Path(str(self.uydu_ev) + "-arsiv")
+        session(ikinci / "projects", "-srv-is", "c1111111-0000-0000-0000-000000000005", "/srv/is",
+                "2026-03-10", "arşiv makinesinde iş sözü")
+        self.config(ikinci / ".claude" / "hafiza", {"makine": "arsiv", "rol": "uydu"})
+        (ikinci / ".claude" / "hafiza" / "baslangic").write_text("2026-03-09\n")
+        cfg = json.loads((self.ana_home / "ayar.json").read_text())
+        cfg["defterler"]["is"]["uydular"].append({"ad": "arsiv", "ssh": "arsiv", "yol": ".claude/hafiza"})
+        self.config(self.ana_home, cfg)
+        self.assertEqual(self.run_cli(str(ikinci), "all").returncode, 0)
+        self.both()
+        there = self.uydu_home / "kayitlar"
+        sent = (there / "haftalik" / f"{WEEK}.md").read_text(encoding="utf-8")
+        self.assertIn("[arsiv](../uzak/arsiv/gunluk/2026-03-10.md)", sent)
+        self.assertIn("arşiv makinesinde iş sözü", (there / "uzak" / "arsiv" / "gunluk" / "2026-03-10.md").read_text(encoding="utf-8"))
+        self.assertFalse((there / "uzak" / "sunucu").exists())   # alıcının kendi günlüğü kendisine geri gitmez
+
+    def test_iki_defter_ayni_uydu_kokune_yazamaz(self):
+        u = {"ad": "sunucu", "ssh": "sunucu", "yol": ".claude/hafiza"}
+        self.config(self.ana_home, {"makine": "dizustu", "defterler": {
+            "is": {"onekler": ["/ev/is"], "rol": "ana", "uydular": [u]},
+            "ozel": {"onekler": ["/ev/ozel"], "rol": "ana", "uydular": [u]}}})
+        r = self.run_cli("ana", "status")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("aynı uyduda aynı yola", r.stderr)
+
+    def test_secilen_defter_ana_degilse_tasima_hata_verir(self):
+        self.config(self.ana_home, {"makine": "dizustu", "defterler": {
+            "is": {"onekler": ["/ev/is"], "rol": "ana", "uydular": [{"ad": "sunucu", "ssh": "sunucu", "yol": ".claude/hafiza"}]},
+            "ozel": {"onekler": ["/ev/ozel"]}}})
+        self.assertEqual(self.run_cli("uydu", "all").returncode, 0)
+        self.assertEqual(self.run_cli("ana", "--defter", "ozel", "pull").returncode, 2)
+        self.assertEqual(self.run_cli("ana", "pull").returncode, 0)   # hepsi koşarken ana olmayan defter atlanır
 
     def test_ana_makinedeki_bag_gonderilmez(self):
         self.both()
@@ -389,6 +469,41 @@ class Birim(unittest.TestCase):
         p = h.REMOTE_DIR / "sunucu" / "gunluk" / "2026-03-10.md"
         p.write_text(p.read_text(encoding="utf-8").replace(h.TZ.key, "America/New_York"), encoding="utf-8")
         self.assertEqual([s["ref"] for s in h.week_sources("2026-W11")], ["2026-03-10@dizustu"])
+
+    def test_bag_izlenmeden_okunur(self):
+        h = self.h
+        real = self.root / "gercek.md"
+        real.write_text("içerik")
+        os.symlink(real, self.root / "sembolik.md")
+        os.link(real, self.root / "sabit.md")
+        self.assertIsNone(h.read_plain(self.root / "sembolik.md"))
+        self.assertIsNone(h.read_plain(self.root / "sabit.md"))      # iki adı olan dosya
+        os.unlink(self.root / "sabit.md")
+        self.assertEqual(h.read_plain(real), "içerik".encode())
+
+    def test_yarida_kesilen_yeniden_yazim_kaydi_adsiz_birakmaz(self):
+        h = self.h
+        p = self.root / "kayit.md"
+        p.write_text("eski")
+        real = h.write_atomic
+        def boom(*a, **k):
+            raise OSError("disk doldu")
+        h.write_atomic = boom
+        try:
+            with self.assertRaises(OSError):
+                h.replace_keeping(p, "yeni", "kayıt")
+        finally:
+            h.write_atomic = real
+        self.assertEqual(p.read_text(), "eski")
+        h.replace_keeping(p, "yeni", "kayıt")
+        self.assertEqual(p.read_text(), "yeni")
+        self.assertEqual(sorted(b.read_text() for b in self.root.glob("kayit.md.onceki-*")), ["eski", "eski"])
+
+    def test_baska_dilimle_kesilmis_yerel_gun_de_birlestirilmez(self):
+        h = self.h
+        p = h.daily_path(self.day)
+        p.write_text(p.read_text(encoding="utf-8").replace(h.TZ.key, "America/New_York"), encoding="utf-8")
+        self.assertEqual([s["ref"] for s in h.week_sources("2026-W11")], ["2026-03-10@sunucu"])
 
     def test_baglanti_cevirisi(self):
         h = self.h

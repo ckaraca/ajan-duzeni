@@ -80,7 +80,7 @@ SSH = shlex.split(os.environ.get("HAFIZA_SSH", "ssh"))
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
 REMOTE_TIMEOUT = int(os.environ.get("HAFIZA_REMOTE_TIMEOUT", "300"))
-REMOTE_FILE_MAX = 5_000_000  # bundan büyük dosya günlük değildir, alınmaz
+REMOTE_FILE_MAX = int(os.environ.get("HAFIZA_REMOTE_FILE_MAX", "5000000"))  # bundan büyük dosya günlük değildir, alınmaz
 REGEN_WEEKS = 5              # geç gelen günlük için kendiliğinden yeniden üretilen hafta sayısı
 SATELLITE_SILENT_DAYS = 3    # uydudan bu kadar gün günlük gelmezse oturum başında söylenir
 SUMMARY_LATE_DAYS = 2        # uyduda vadesi gelen özet bu kadar gün gelmezse söylenir
@@ -340,6 +340,9 @@ def load_config() -> tuple[str | None, list[Defter]]:
         for b in out[i + 1:]:
             if a.kok == b.kok:
                 raise ConfigError(f"defter '{a.ad}' ve '{b.ad}' aynı dizini paylaşıyor")
+            if {(u["ssh"], u["yol"]) for u in a.uydular} & {(u["ssh"], u["yol"]) for u in b.uydular}:
+                raise ConfigError(f"defter '{a.ad}' ve '{b.ad}' aynı uyduda aynı yola yazıyor; "
+                                  "her defterin uyduda kendi kökü olmalı")
             for x in a.onekler:
                 for y in b.onekler:
                     if x.startswith(y) or y.startswith(x):
@@ -731,18 +734,34 @@ def render_daily(day: dt.date, h: dict, day_summary: str, per: dict, model: str)
     return "\n".join(out).rstrip() + "\n"
 
 
-def keep_previous(path: Path, what: str) -> None:
-    """Üzerine yazılacak kaydı .onceki-<an> adıyla yanında saklar."""
-    if not os.path.lexists(path):
-        return
-    stamp = f"{now_local():%Y%m%d%H%M%S}"
-    backup = path.with_name(f"{path.name}.onceki-{stamp}")
-    n = 1
-    while os.path.lexists(backup):
-        n += 1
-        backup = path.with_name(f"{path.name}.onceki-{stamp}-{n}")
-    os.replace(path, backup)
-    log(f"eski {what} {backup.name} olarak saklandı")
+def replace_keeping(path: Path, text: str, what: str) -> None:
+    """Kaydı yeniden yazar; eskisi .onceki-<an> adıyla yanında kalır.
+
+    Eski dosya önce ikinci bir adla bağlanır, yenisi sonra tek adımda yerine taşınır:
+    yarıda kesilen koşu kaydı adsız bırakmaz."""
+    if os.path.lexists(path):
+        stamp = f"{now_local():%Y%m%d%H%M%S}"
+        n = 1
+        while True:
+            backup = path.with_name(f"{path.name}.onceki-{stamp}" + (f"-{n}" if n > 1 else ""))
+            try:
+                os.link(path, backup, follow_symlinks=False)
+                break
+            except FileExistsError:
+                n += 1
+        log(f"eski {what} {backup.name} olarak saklandı")
+    write_atomic(path, text, once=False)
+
+
+def valid_day(name: str) -> bool:
+    """YYYY-AA-GG.md biçiminde ve gerçek bir takvim günü mü?"""
+    if not DAILY_NAME.match(name):
+        return False
+    try:
+        dt.date.fromisoformat(name[:-3])
+        return True
+    except ValueError:
+        return False
 
 
 def daily_path(day: dt.date) -> Path:
@@ -772,8 +791,9 @@ def make_daily(day: dt.date, force: bool = False) -> Path:
     text = render_daily(day, h, summary, per, "deneme" if FAKE_MODEL else MODEL_DAILY)
     check_daily(text, h)
     if force:
-        keep_previous(path, "günlük")
-    write_atomic(path, text, once=True)
+        replace_keeping(path, text, "günlük")
+    else:
+        write_atomic(path, text, once=True)
     log(f"günlük yazıldı: {tilde(path)} ({len(h['sessions'])} oturum)")
     return path
 
@@ -882,6 +902,8 @@ def daily_header(text: str) -> dict | None:
 def remote_copy_problem(text: str, day: str, machine: str) -> str | None:
     """Uzak günlük kopyası bu güne ve bu makineye mi ait? Değilse sebebi döner.
     Makine ve dilim yazmayan eski günlük, durduğu makinenin günlüğü sayılır."""
+    if not valid_day(day + ".md"):
+        return "ad gerçek bir takvim günü değil"
     h = daily_header(text)
     if h is None:
         return "hafiza günlük başlığı yok"
@@ -894,7 +916,7 @@ def remote_copy_problem(text: str, day: str, machine: str) -> str | None:
 
 def remote_copies(machine: str) -> list[Path]:
     d = REMOTE_DIR / machine / "gunluk"
-    return sorted(p for p in d.glob("????-??-??.md") if DAILY_NAME.match(p.name)) if d.is_dir() else []
+    return sorted(p for p in d.glob("????-??-??.md") if valid_day(p.name)) if d.is_dir() else []
 
 
 def week_sources(week_id: str) -> list[dict]:
@@ -905,8 +927,10 @@ def week_sources(week_id: str) -> list[dict]:
         k = d.isoformat()
         p = daily_path(d)
         if p.exists():
-            out.append({"ref": f"{k}@{MAKINE}" if ana else k, "day": k, "makine": MAKINE if ana else None,
-                        "rel": f"../gunluk/{k}.md", "text": p.read_text(encoding="utf-8")})
+            text = p.read_text(encoding="utf-8")
+            if (daily_header(text) or {}).get("dilim") in (None, TZ.key):  # başka dilimle kesilmiş gün birleştirilmez
+                out.append({"ref": f"{k}@{MAKINE}" if ana else k, "day": k, "makine": MAKINE if ana else None,
+                            "rel": f"../gunluk/{k}.md", "text": text})
         if not ana:
             continue
         for u in CUR.uydular:
@@ -1026,8 +1050,9 @@ def make_weekly(week_id: str, force: bool = False) -> Path:
     out.append("")
     render_rollup_common(out, res, "gunler", set(refs), link)
     if force:
-        keep_previous(path, "haftalık")
-    write_atomic(path, "\n".join(out).rstrip() + "\n", once=True)
+        replace_keeping(path, "\n".join(out).rstrip() + "\n", "haftalık")
+    else:
+        write_atomic(path, "\n".join(out).rstrip() + "\n", once=True)
     log(f"haftalık yazıldı: {tilde(path)} ({len(src)} günlük)")
     return path
 
@@ -1075,8 +1100,9 @@ def make_monthly(month_id: str, force: bool = False) -> Path:
     out.append("")
     render_rollup_common(out, res, "haftalar", allowed, link)
     if force:
-        keep_previous(path, "aylık")
-    write_atomic(path, "\n".join(out).rstrip() + "\n", once=True)
+        replace_keeping(path, "\n".join(out).rstrip() + "\n", "aylık")
+    else:
+        write_atomic(path, "\n".join(out).rstrip() + "\n", once=True)
     log(f"aylık yazıldı: {tilde(path)} ({len(present)} haftalık)")
     return path
 
@@ -1087,9 +1113,12 @@ def make_monthly(month_id: str, force: bool = False) -> Path:
 # denetiminden, her dosya bağ ve başlık denetiminden geçer.
 
 HASH_LINE = re.compile(r"^([0-9a-f]{64}) [ *](\S+)$")
+BIG_LINE = re.compile(r"^BUYUK (\S+)$")
+# Sınırı aşan dosyanın özeti alınmaz, adı BUYUK diye bildirilir: içerik hiç aktarılmaz.
 HASH_LOOP = ('command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || exit 97; '
              'for f in {globs}; do if [ -f "$f" ] && [ ! -L "$f" ]; then '
-             'sha256sum "$f" 2>/dev/null || shasum -a 256 "$f" || exit 98; fi; done')
+             'if [ "$(wc -c < "$f")" -gt {max} ]; then echo "BUYUK $f"; '
+             'else sha256sum "$f" 2>/dev/null || shasum -a 256 "$f" || exit 98; fi; fi; done')
 
 
 def sha256(data: bytes) -> str:
@@ -1097,6 +1126,7 @@ def sha256(data: bytes) -> str:
 
 
 def run_remote(host: str, script: str) -> str:
+    # Liste biçiminde argüman, kabuk yok; host ayarda HOST_RE'den geçmiştir (tire ile başlayamaz).
     p = subprocess.run(SSH + SSH_OPTS + [host, script], capture_output=True, text=True, timeout=REMOTE_TIMEOUT)
     if p.returncode != 0:
         raise RuntimeError(f"ssh {host} çıkış kodu {p.returncode}: {p.stderr.strip()[:300]}")
@@ -1110,21 +1140,28 @@ def run_rsync(args: list[str]) -> None:
         raise RuntimeError(f"rsync çıkış kodu {p.returncode}: {p.stderr.strip()[:300]}")
 
 
-def remote_hashes(host: str, base: str, patterns: dict[str, re.Pattern]) -> dict[str, str]:
-    """Uzak dizindeki kayıtların özetleri. patterns: glob -> o globun kabul ettiği ad biçimi.
-    Bağlar listeye girmez; biçimi tutmayan ad yok sayılır."""
-    script = f"cd {shlex.quote(base)} && " + HASH_LOOP.format(globs=" ".join(patterns))
-    out = {}
-    for line in run_remote(host, script).splitlines():
-        m = HASH_LINE.match(line.strip())
-        if not m:
-            continue
-        rel = m.group(2)
+def remote_hashes(host: str, base: str, patterns: dict[str, re.Pattern]) -> tuple[dict[str, str], list[str]]:
+    """Uzak dizindeki kayıtların özetleri ve sınırı aşan adlar. patterns: glob -> o globun
+    kabul ettiği ad biçimi. Bağlar listeye girmez; biçimi tutmayan ad yok sayılır."""
+    script = f"cd {shlex.quote(base)} && " + HASH_LOOP.format(globs=" ".join(patterns), max=REMOTE_FILE_MAX)
+
+    def known(rel: str) -> bool:
         for glob, name_re in patterns.items():
             d = glob.rsplit("/", 1)[0] + "/" if "/" in glob else ""
             if rel.startswith(d) and name_re.match(rel[len(d):]):
-                out[rel] = m.group(1)
-    return out
+                return True
+        return False
+
+    out, big = {}, []
+    for line in run_remote(host, script).splitlines():
+        m = HASH_LINE.match(line.strip())
+        if m and known(m.group(2)):
+            out[m.group(2)] = m.group(1)
+            continue
+        m = BIG_LINE.match(line.strip())
+        if m and known(m.group(1)):
+            big.append(m.group(1))
+    return out, big
 
 
 def private_dir(path: Path) -> None:
@@ -1147,57 +1184,67 @@ def read_plain(path: Path) -> bytes | None:
 
 def pull_dailies(u: dict) -> str:
     """Uydunun günlüklerini kayitlar/uzak/<uydu>/gunluk altına alır. Var olan kopyanın
-    üzerine yazmaz; uydu bir günü yeniden ürettiyse eski kopya .onceki-* olarak kalır."""
+    üzerine yazmaz; uydu bir günü yeniden ürettiyse eski kopya .onceki-* olarak kalır.
+    Alınmayan dosya varsa alınabilenler alınır, sonra iş hata verir: eksik gün sessiz kalmaz."""
     ad, host = u["ad"], u["ssh"]
     base = f"{u['yol']}/kayitlar/gunluk"
-    remote = remote_hashes(host, base, {"????-??-??.md": DAILY_NAME})
+    remote, big = remote_hashes(host, base, {"????-??-??.md": DAILY_NAME})
+    rejected = [f"{n} (çok büyük)" for n in big]
     dest = REMOTE_DIR / ad / "gunluk"
     for d in (REMOTE_DIR, REMOTE_DIR / ad, dest):
         private_dir(d)
     need = []
     for name, digest in sorted(remote.items()):
+        if not valid_day(name):
+            rejected.append(f"{name} (ad gerçek bir takvim günü değil)")
+            continue
         have = read_plain(dest / name)
         if have is None or sha256(have) != digest:
             need.append(name)
-    if not need:
-        return f"{len(remote)} günlük, yeni yok"
-    private_dir(WORK_DIR)
-    tmp = Path(tempfile.mkdtemp(prefix="cekim-", dir=WORK_DIR))
     taken = changed = 0
-    try:
-        (tmp / "liste").write_text("\n".join(need) + "\n", encoding="utf-8")
-        private_dir(tmp / "gelen")
-        run_rsync([f"--files-from={tmp / 'liste'}", f"{host}:{base}/", f"{tmp / 'gelen'}/"])
-        for name in need:
-            data = read_plain(tmp / "gelen" / name)
-            if data is None or sha256(data) != remote[name]:
-                log(f"{book_label()}{ad}: {name} alınmadı (bağ, aşırı büyük ya da aktarım sırasında değişti)")
-                continue
-            try:
-                text = data.decode("utf-8")
-            except UnicodeDecodeError:
-                log(f"{book_label()}{ad}: {name} alınmadı (metin değil)")
-                continue
-            problem = remote_copy_problem(text, name[:-3], ad)
-            if problem:
-                log(f"{book_label()}{ad}: {name} alınmadı ({problem})")
-                continue
-            target = dest / name
-            if os.path.lexists(target):
-                if not is_regular(target):
-                    log(f"{book_label()}{ad}: {name} alınmadı (buradaki kopya sıradan dosya değil)")
+    if need:
+        private_dir(WORK_DIR)
+        tmp = Path(tempfile.mkdtemp(prefix="cekim-", dir=WORK_DIR))
+        try:
+            (tmp / "liste").write_text("\n".join(need) + "\n", encoding="utf-8")
+            private_dir(tmp / "gelen")
+            run_rsync([f"--files-from={tmp / 'liste'}", f"{host}:{base}/", f"{tmp / 'gelen'}/"])
+            for name in need:
+                data = read_plain(tmp / "gelen" / name)
+                if data is None or sha256(data) != remote[name]:
+                    rejected.append(f"{name} (bağ, çok büyük ya da aktarım sırasında değişti)")
                     continue
-                log(f"{book_label()}{ad}: {name} uyduda yeniden üretilmiş; haftası bayat sayılır")
-                keep_previous(target, "uzak günlük")
-                changed += 1
-            write_atomic(target, text, once=True)
-            taken += 1
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    return f"{len(remote)} günlük, {taken} alındı" + (f" ({changed} yeniden üretilmiş)" if changed else "")
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    rejected.append(f"{name} (metin değil)")
+                    continue
+                problem = remote_copy_problem(text, name[:-3], ad)
+                if problem:
+                    rejected.append(f"{name} ({problem})")
+                    continue
+                target = dest / name
+                if os.path.lexists(target):
+                    if not is_regular(target):
+                        rejected.append(f"{name} (buradaki kopya sıradan dosya değil)")
+                        continue
+                    log(f"{book_label()}{ad}: {name} uyduda yeniden üretilmiş; haftası bayat sayılır")
+                    replace_keeping(target, text, "uzak günlük")
+                    changed += 1
+                else:
+                    write_atomic(target, text, once=True)
+                taken += 1
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    detail = f"{len(remote)} günlük, " + (f"{taken} alındı" if need else "yeni yok") \
+        + (f" ({changed} yeniden üretilmiş)" if changed else "")
+    if rejected:
+        raise RuntimeError(f"{detail}; {len(rejected)} dosya alınmadı: " + ", ".join(rejected[:8]))
+    return detail
 
 
 LINK_DAILY = re.compile(r"\]\(\.\./(?:uzak/([a-z0-9][a-z0-9_-]*)/)?gunluk/(\d{4}-\d\d-\d\d\.md)\)")
+STAGE_DIR = ".hafiza-gelen"
 
 
 def localize(text: str, me: str, recipient: str) -> str:
@@ -1211,16 +1258,21 @@ def localize(text: str, me: str, recipient: str) -> str:
 
 
 def push_records(u: dict) -> str:
-    """Birleşik özetleri ve bu makinenin günlüklerini uyduya gönderir. Uyduda farklı
-    duran dosya (kendi ürettiği eski özet) silinmez, .onceki-* adıyla yanında kalır."""
+    """Birleşik özetleri, bu makinenin ve öteki uyduların günlüklerini uyduya gönderir
+    (özetin gösterdiği her kaynak alıcıda açılabilsin diye). Dosyalar önce uyduda gizli
+    bir hazırlık dizinine iner, sonra tek bir komutla yerlerine taşınır: yarıda kesilen
+    gönderim uydudaki kaydı yerinden etmez. Uyduda farklı duran dosya silinmez,
+    .onceki-* adıyla yanında kalır."""
     ad, host = u["ad"], u["ssh"]
     base = f"{u['yol']}/kayitlar"
-    mine = f"uzak/{MAKINE}/gunluk"
+    sources = [("haftalik", WEEKLY_DIR, WEEKLY_NAME), ("aylik", MONTHLY_DIR, MONTHLY_NAME),
+               (f"uzak/{MAKINE}/gunluk", DAILY_DIR, DAILY_NAME)]
+    sources += [(f"uzak/{o['ad']}/gunluk", REMOTE_DIR / o["ad"] / "gunluk", DAILY_NAME)
+                for o in CUR.uydular if o["ad"] != ad]
     outbox: dict[str, bytes] = {}
-    for sub, d, name_re in (("haftalik", WEEKLY_DIR, WEEKLY_NAME), ("aylik", MONTHLY_DIR, MONTHLY_NAME),
-                            (mine, DAILY_DIR, DAILY_NAME)):
+    for sub, d, name_re in sources:
         for p in sorted(d.iterdir()) if d.is_dir() else []:
-            if not name_re.match(p.name):
+            if not name_re.match(p.name) or (name_re is DAILY_NAME and not valid_day(p.name)):
                 continue
             data = read_plain(p)
             if data is None:
@@ -1232,37 +1284,49 @@ def push_records(u: dict) -> str:
     if not outbox:
         return "gönderilecek kayıt yok"
     q = shlex.quote
-    run_remote(host, "umask 077; mkdir -p " + " ".join(q(f"{base}/{x}") for x in ("haftalik", "aylik", mine)))
-    remote = remote_hashes(host, base, {"haftalik/????-W??.md": WEEKLY_NAME, "aylik/????-??.md": MONTHLY_NAME,
-                                        f"{mine}/????-??-??.md": DAILY_NAME})
+    subs = [x for x, _, _ in sources]
+    private = sorted({"uzak"} | {x.rsplit("/", 1)[0] for x in subs if x.startswith("uzak/")}
+                     | {x for x in subs if x.startswith("uzak/")})
+    run_remote(host, f"umask 077; mkdir -p {q(base)} && cd {q(base)} && rm -rf {STAGE_DIR} && mkdir -p "
+               + " ".join(q(x) for x in subs) + " && chmod 700 " + " ".join(q(x) for x in private))
+    patterns = {"haftalik/????-W??.md": WEEKLY_NAME, "aylik/????-??.md": MONTHLY_NAME}
+    patterns.update({f"{x}/????-??-??.md": DAILY_NAME for x in subs if x.startswith("uzak/")})
+    remote, _ = remote_hashes(host, base, patterns)
     send = sorted(r for r, data in outbox.items() if remote.get(r) != sha256(data))
     if not send:
         return f"{len(outbox)} kayıt, yeni yok"
-    stamp = f"{now_local():%Y%m%d%H%M%S}"
-    moves = [r for r in send if r in remote]
-    if moves:
-        run_remote(host, f"cd {q(base)} && " + " && ".join(f"mv -- {q(r)} {q(r + '.onceki-' + stamp)}" for r in moves))
-        log(f"{book_label()}{ad}: uyduda farklı duran {len(moves)} kayıt .onceki-{stamp} olarak saklandı")
     private_dir(WORK_DIR)
     tmp = Path(tempfile.mkdtemp(prefix="gonderim-", dir=WORK_DIR))
     try:
         for r in send:
-            f = tmp / "giden" / r
+            f = tmp / "giden" / STAGE_DIR / r
             private_dir(f.parent)
             f.write_bytes(outbox[r])
             os.chmod(f, 0o600)  # kayıtlar yalnız sahibince okunur; -p bu izni uyduya taşır
         for d, _, _ in os.walk(tmp / "giden"):
             os.chmod(d, 0o700)  # -p ara dizinlerin iznini de taşır
-        (tmp / "liste").write_text("\n".join(send) + "\n", encoding="utf-8")
+        (tmp / "liste").write_text("\n".join(f"{STAGE_DIR}/{r}" for r in send) + "\n", encoding="utf-8")
         run_rsync(["-p", f"--files-from={tmp / 'liste'}", f"{tmp / 'giden'}/", f"{host}:{base}/"])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    # Yerine taşıma: var olan dosya önce boş bir .onceki-* adına alınır (önceki yedeğin üzerine yazılmaz).
+    stamp = f"{now_local():%Y%m%d%H%M%S}"
+    script = [f"cd {q(base)} || exit 1", "n=0",
+              'yerles() { if [ -e "$1" ] || [ -L "$1" ]; then b="$1.onceki-' + stamp + '"; '
+              'while [ -e "$b" ] || [ -L "$b" ]; do b="$b-1"; done; mv -- "$1" "$b" || exit 1; n=$((n+1)); fi; '
+              f'mv -- "{STAGE_DIR}/$1" "$1" || exit 1; }}']
+    script += [f"yerles {q(r)}" for r in send]
+    script += [f"rm -rf {STAGE_DIR}", 'echo "SAKLANAN $n"']
+    out = run_remote(host, "\n".join(script))
+    kept = re.search(r"^SAKLANAN (\d+)$", out, re.M)
+    if kept and int(kept.group(1)):
+        log(f"{book_label()}{ad}: uyduda farklı duran {kept.group(1)} kayıt .onceki-{stamp} olarak saklandı")
     return f"{len(outbox)} kayıt, {len(send)} gönderildi"
 
 
 def transport(what: str, u: dict, fn) -> None:
     """Ulaşılamayan uydu bu makinenin kendi işini durdurmaz: hata kayda ve duruma yazılır."""
-    layer = f"uzak:{u['ad']}"
+    layer = f"uzak:{u['ad']}:" + ("cek" if what == "çekme" else "gonder")
     try:
         detail = fn(u)
         log(f"{book_label()}{what} {u['ad']}: {detail}")
@@ -1454,9 +1518,14 @@ def all_for_book(a) -> int:
         if all(weekly_path(w).exists() or week_days(w)[-1] < sd for w in month_weeks(pm)) \
                 and any(weekly_path(w).exists() for w in month_weeks(pm)):
             ok &= run_layer("aylik", make_monthly, pm, False)
-    if ana and monthly_stale(pm):
-        log(f"{book_label()}{pm}: kaynak haftalık yeniden üretildi, aylık yeniden üretiliyor")
-        ok &= run_layer("aylik", make_monthly, pm, True)
+    if ana:
+        # Yeniden üretim penceresi (beş hafta) bir önceki aydan da geriye uzanabilir.
+        months = sorted({f"{d.year}-{d.month:02d}" for w in recent_weeks(now, REGEN_WEEKS)
+                         for d in [week_days(w)[3]]} | {pm})
+        for mo in months:
+            if monthly_stale(mo):
+                log(f"{book_label()}{mo}: kaynak haftalık yeniden üretildi, aylık yeniden üretiliyor")
+                ok &= run_layer("aylik", make_monthly, mo, True)
     if ana:
         for u in CUR.uydular:
             transport("gönderme", u, push_records)
@@ -1464,30 +1533,41 @@ def all_for_book(a) -> int:
     return 0 if ok else 1
 
 
-def cmd_all(a) -> int:
+def locked(a, fn) -> int:
+    """Gece işi ve elle taşıma aynı anda koşmaz: iki gönderim birbirinin üzerine yazmasın."""
     HAFIZA_HOME.mkdir(parents=True, exist_ok=True)
     fd = os.open(LOCK_FILE, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            log("hafiza all: başka bir koşu sürüyor, bu koşu bir şey yapmadan çıktı")
-            return 0
-        return each_book(a, all_for_book)
+            log(f"hafiza {a.cmd}: başka bir koşu sürüyor, bu koşu bir şey yapmadan çıktı")
+            return 0 if a.cmd == "all" else 1
+        return each_book(a, fn)
     finally:
         os.close(fd)
+
+
+def cmd_all(a) -> int:
+    return locked(a, all_for_book)
+
+
+def cmd_transport_locked(a) -> int:
+    return locked(a, cmd_transport)
 
 
 def cmd_transport(a) -> int:
     """Elle taşıma: gece işinin çekme ya da gönderme adımı, tek başına."""
     if CUR.rol != "ana":
         print(f"{book_label()}bu defterde rol '{CUR.rol}': bağlantıyı yalnız ana makine başlatır", file=sys.stderr)
-        return 0 if len(BOOKS) > 1 else 2
+        return 2 if a.defter is not None or len(BOOKS) == 1 else 0
     what, fn = ("çekme", pull_dailies) if a.cmd == "pull" else ("gönderme", push_records)
     for u in CUR.uydular:
         transport(what, u, fn)
     st = load_status()
-    failed = [k for k in st if k.startswith("uzak:") and st[k].get("son_hata", "") > st[k].get("son_basari", "")]
+    key = ":cek" if a.cmd == "pull" else ":gonder"
+    failed = [k for k in st if k.startswith("uzak:") and k.endswith(key)
+              and st[k].get("son_hata", "") > st[k].get("son_basari", "")]
     return 1 if failed else 0
 
 
@@ -1652,8 +1732,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("all", help="gece işi: günlük + vadesi gelen haftalık ve aylık")
     p.add_argument("--catchup", type=int, default=7)
     p.set_defaults(fn=cmd_all)
-    sub.add_parser("pull", help="ana makine: uyduların günlüklerini çek").set_defaults(fn=cmd_transport)
-    sub.add_parser("push", help="ana makine: özetleri ve günlükleri uydulara gönder").set_defaults(fn=cmd_transport)
+    sub.add_parser("pull", help="ana makine: uyduların günlüklerini çek").set_defaults(fn=cmd_transport_locked)
+    sub.add_parser("push", help="ana makine: özetleri ve günlükleri uydulara gönder").set_defaults(fn=cmd_transport_locked)
     sub.add_parser("status", help="durum ve uyarılar").set_defaults(fn=cmd_status)
     sub.add_parser("verify", help="günlükleri transkriptlere karşı denetle").set_defaults(fn=cmd_verify)
     sub.add_parser("hook", help="SessionStart hook çıktısı").set_defaults(fn=cmd_hook)
@@ -1667,7 +1747,7 @@ def main(argv=None) -> int:
         print(f"hafiza: ayar okunamadı: {e}", file=sys.stderr)
         return 2
     activate(BOOKS[0])
-    if a.cmd in ("all", "hook"):
+    if a.cmd in ("all", "hook", "pull", "push"):
         return a.fn(a)
     return each_book(a, a.fn)
 

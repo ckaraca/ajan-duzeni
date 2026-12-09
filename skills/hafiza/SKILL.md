@@ -49,7 +49,7 @@ Birden çok defter varsa komut hepsinde sırayla koşar; `hafiza.sh --defter <ad
 
 `~/.claude/hafiza/ayar.json` yoksa bu bölüm geçerli değildir: tek kayıt ağacı, bu makinenin bütün projeleri.
 
-**Defter** kayıtları işe göre ayırır. Bir defter bir dizin öneki listesidir; günlüğüne yalnız o dizinlerde açılmış oturumlar girer ve oturum hook'u yalnız o dizinlerde açılan oturuma o defterin özetini verir. Başka işin oturumu hiçbir özet almaz. Önekler örtüşemez: bir oturum tek deftere düşer, hiçbir deftere düşmeyen oturum kaydedilmez.
+**Defter** kayıtları işe göre ayırır. Bir defter bir dizin öneki listesidir; günlüğüne yalnız o dizinlerde açılmış oturumlar girer ve oturum hook'u yalnız o dizinlerde açılan oturuma o defterin özetini verir. Başka işin oturumu hiçbir özet almaz. Önekler örtüşemez: bir oturum tek deftere düşer, hiçbir deftere düşmeyen oturum kaydedilmez. Önek bir dizin sınırı değil, yolun başıdır: `~/is` hem `~/is/proje`'yi hem `~/is-arsiv`'i kapsar (Claude Code proje dizini adında `/` ile `-` ayırt edilemez). Kardeş dizini dışarıda tutmak için öneki daha uzun yaz.
 
 **Roller** defter başınadır:
 
@@ -85,8 +85,11 @@ kayitlar/
 - Birleşik haftalıkta kaynak `gün@makine` biçimindedir; "Gün gün" satırı o günün her makinedeki günlüğüne bağlantı verir. Uzak günlükteki transkript yolu o makinededir, burada açılmaz.
 - Geç gelen günlük: haftalık, yazıldığı andaki kaynaklarının özetini başlığında taşır. Sonradan bir günlük gelirse ya da uydu bir günü yeniden üretirse gece işi son beş haftanın haftalığını kendiliğinden yeniden üretir (eskisi `.onceki-*` olarak kalır); daha eskisini `status` söyler, sen `weekly --week ... --force` koşarsın.
 - Gelen kopyanın üzerine yazılmaz. Adı `YYYY-AA-GG.md` olmayan, bağ olan, hafiza günlük başlığı taşımayan ya da başlığı dosya adını ve makineyi tutmayan dosya alınmaz. Başka saat dilimiyle kesilmiş gün birleştirilmez.
-- Ulaşılamayan uydu ana makinenin kendi günlüğünü ve özetini durdurmaz; üç gün günlük gelmezse oturum başında söylenir. Uyduda vadesi gelen özet iki gün gelmezse orada söylenir.
+- Alınmayan dosya sessiz kalmaz: sağlam günlükler alınır, çekme işi hata verir ve oturum başında hangi dosyanın neden alınmadığı söylenir. Sınırı (5 MB) aşan dosyanın içeriği hiç aktarılmaz.
+- Gönderim önce uyduda gizli bir hazırlık dizinine iner, sonra tek komutla yerine taşınır; yarıda kesilen gönderim uydudaki kaydı yerinden etmez. Birden çok uydu varsa her uydu ötekilerin günlüklerini de alır.
+- Ulaşılamayan uydu ana makinenin kendi günlüğünü ve özetini durdurmaz; üç gün günlük gelmezse oturum başında söylenir. Çekme ve gönderme ayrı izlenir, birinin başarısı ötekinin hatasını örtmez. Uyduda vadesi gelen özet iki gün gelmezse orada söylenir.
 - Defterin kayıtları o defterin uydularına gider: günlükler kullanıcının sözlerini aynen taşır. Bir işi başka makineye göndermek istemiyorsan onu ayrı deftere koy ve o deftere uydu yazma.
+- Uydu güvendiğin bir makine olmalı. Uydunun günlüğü özet modeline veri olarak girer ve özet sonraki oturumların bağlamına eklenir; istem modele günlükteki talimatlara uymamasını söyler ve model araçsız koşar, ama ele geçmiş bir uydu özetin metnini etkileyebilir.
 - İki makinenin gece işini aynı dakikaya koyma: uydu önce yazsın (örneğin uydu 03:00, ana 03:30).
 
 ## Nasıl çalışır
