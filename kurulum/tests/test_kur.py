@@ -275,6 +275,7 @@ class GeceIsi(Ev):
             kept = list((self.claude / "hafiza").glob("crontab.onceki-*"))
         self.assertEqual(len(kept), 1, "eski kayıt saklanmalı")
         self.assertIn(b"benim-modelim", kept[0].read_bytes())
+        self.assertEqual(kept[0].stat().st_mode & 0o077, 0, "yedeği yalnız sahibi okuyabilmeli")
 
     def test_kuru_kosu_zamanlayiciya_yazmaz(self):
         self.run_kur("--dry-run")

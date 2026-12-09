@@ -287,7 +287,9 @@ def schedule_launchd(home: Path, hour: int, minute: int, dry: bool, overwrite: b
         if dry:
             return f"gece işi {'yeniden yazılacak' if not same else 'yüklenecek'}: {plist} ({when})"
         if not same:
-            shutil.copy2(plist, plist.with_name(plist.name + f".onceki-{stamp}"))
+            keep = plist.with_name(plist.name + f".onceki-{stamp}")
+            shutil.copy2(plist, keep)
+            os.chmod(keep, 0o600)  # elle eklenmiş ortam değişkenleri taşıyabilir
     elif dry:
         return f"gece işi kurulacak: {plist} ({when})"
     agents.mkdir(parents=True, exist_ok=True)
@@ -315,9 +317,13 @@ def schedule_cron(home: Path, hour: int, minute: int, dry: bool, overwrite: bool
     if dry:
         return f"gece işi {'kurulacak' if state == 'eklendi' else 'yeniden yazılacak'}: crontab satırı ({when})"
     if state == "degisti":
+        # crontab başka işlerin satırlarını da taşır (ortam değişkeninde jeton olabilir);
+        # yedeği yalnız sahibi okuyabilmeli, crontab'ın kendisi gibi.
         keep = home / ".claude" / "hafiza" / f"crontab.onceki-{stamp}"
         keep.parent.mkdir(parents=True, exist_ok=True)
-        keep.write_text(existing, encoding="utf-8")
+        fd = os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(existing)
     put = subprocess.run(["crontab", "-"], input=new, text=True, capture_output=True)
     if put.returncode != 0:
         raise Vazgec(f"crontab yazılamadı: {put.stderr.strip()[:300]}")
