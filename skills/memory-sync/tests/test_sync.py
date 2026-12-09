@@ -3,13 +3,18 @@
 Koşmak için: python3 -m unittest discover -s skills/memory-sync/tests
 """
 import contextlib
+import datetime
+import fcntl
 import importlib
 import io
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tarfile
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -72,6 +77,11 @@ class Esitleme(unittest.TestCase):
 
     def read(self, side, name):
         return (side / name).read_text(encoding="utf-8")
+
+    def patch(self, obj, attr, value):
+        real = getattr(obj, attr, None)
+        setattr(obj, attr, value)
+        self.addCleanup(setattr, obj, attr, real)
 
     # --- init -----------------------------------------------------------------
 
@@ -266,7 +276,8 @@ class Esitleme(unittest.TestCase):
         self.seeded()
         (self.remote / "tuzak.md").symlink_to(self.secret())
         rc, out = self.run_sync()
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 1, out)  # bağ bildirilir
+        self.assertIn("tuzak.md", self.state("DIKKAT.md").read_text(encoding="utf-8"))
         self.assertFalse((self.local / "tuzak.md").exists())
         self.assertFalse((self.state("uzak") / "tuzak.md").exists(), "bağ kopyaya bile inmez")
         self.assertNotIn("GİZLİ-İÇERİK", self.everything_under(self.local))
@@ -373,17 +384,16 @@ class Esitleme(unittest.TestCase):
     def test_plan_ile_yazma_arasinda_degisen_uzak_yazilmaz(self):
         self.seeded()
         (self.local / "not-0.md").write_text(note("not-0", "yerelde değişti"))
-        real_pull = sync.Cift.pull
+        real = sync.Cift.remote_state
         calls = []
 
-        def pull(c, dest):
-            calls.append(dest)
+        def remote_state(c):
+            calls.append(1)
             if len(calls) == 2:  # plan yapıldı, yazmadan önceki yeniden okuma
                 (self.remote / "not-3.md").write_text(note("not-3", "araya girdi"))
-            return real_pull(c, dest)
+            return real(c)
 
-        sync.Cift.pull = pull
-        self.addCleanup(setattr, sync.Cift, "pull", real_pull)
+        self.patch(sync.Cift, "remote_state", remote_state)
         rc, out = self.run_sync()
         self.assertEqual(rc, 3, out)
         self.assertNotIn("yerelde değişti", self.read(self.remote, "not-0.md"))
@@ -404,6 +414,296 @@ class Esitleme(unittest.TestCase):
         rc, out = self.run_sync()
         self.assertEqual(rc, 4, out)
         self.assertFalse(self.state("DIKKAT.md").exists(), "tek seferlik ulaşılamama uyarı yazmaz")
+
+    # --- öteki taraftaki bağlar ve not olmayan dosyalar --------------------------
+
+    def test_uzakta_baga_cevrilen_not_silinmis_sayilmaz(self):
+        self.seeded()
+        before = self.read(self.local, "not-0.md")
+        (self.remote / "not-0.md").unlink()
+        (self.remote / "not-0.md").symlink_to(self.secret())
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.read(self.local, "not-0.md"), before, "değişmemiş yerel not silinmemeli")
+        self.assertTrue((self.state("ortak") / "not-0.md").exists(), "ortak sürüm de yerinde kalır")
+        self.assertTrue((self.remote / "not-0.md").is_symlink())
+        self.assertIn("not-0.md", self.state("DIKKAT.md").read_text(encoding="utf-8"))
+        rc, out = self.run_sync("--dry-run")
+        self.assertIn("not-0.md", out)
+        self.assertNotIn("silinecek: not-0.md", out)
+
+    def test_uzaktaki_sabit_bagin_icerigi_gelmez(self):
+        self.seeded()
+        before = self.read(self.local, "not-1.md")
+        (self.remote / "not-1.md").unlink()
+        os.link(self.secret(), self.remote / "not-1.md")
+        os.link(self.secret_two(), self.remote / "yeni-sabit.md")
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.read(self.local, "not-1.md"), before)
+        self.assertFalse((self.local / "yeni-sabit.md").exists())
+        for secret in ("GİZLİ-İÇERİK", "İKİNCİ-GİZLİ"):
+            self.assertNotIn(secret, self.everything_under(self.local))
+            self.assertNotIn(secret, self.everything_under(self.tmp / "durum"))
+        dikkat = self.state("DIKKAT.md").read_text(encoding="utf-8")
+        self.assertIn("not-1.md", dikkat)
+        self.assertIn("yeni-sabit.md", dikkat)
+
+    def secret_two(self):
+        f = self.tmp / "ikinci-anahtar"
+        f.write_text("İKİNCİ-GİZLİ\n", encoding="utf-8")
+        return f
+
+    def test_uzaktaki_not_olmayan_dosyalar_kopyaya_ve_yedege_inmez(self):
+        self.seeded()
+        (self.remote / "alt").mkdir()
+        (self.remote / "alt" / "derin.md").write_text("ALT-DİZİN\n")
+        (self.remote / ".gizli.md").write_text("GİZLİ-DOSYA\n")
+        (self.remote / "not.txt").write_text("MD-DEĞİL\n")
+        (self.remote / "machine-context.md").write_text("ÖTEKİ-MAKİNE\n")
+        (self.local / "not-0.md").write_text(note("not-0", "değişti"))  # yedek alınsın
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 0, out)
+        for text in ("ALT-DİZİN", "GİZLİ-DOSYA", "MD-DEĞİL", "ÖTEKİ-MAKİNE"):
+            self.assertNotIn(text, self.everything_under(self.state("uzak")), text)
+        remote_backup = list(self.state("yedekler").glob("*-sunucu.tgz"))
+        self.assertEqual(len(remote_backup), 1)
+        with tarfile.open(remote_backup[0]) as tar:
+            members = sorted(m.name for m in tar.getmembers() if m.name != ".")
+        self.assertEqual(members, sorted([f"./not-{i}.md" for i in range(6)] + ["./MEMORY.md"]),
+                         "öteki tarafın yedeği yalnız notları taşır")
+
+    # --- eşitleme sırasında değişen dosyalar --------------------------------------
+
+    def test_plan_ile_yazma_arasinda_degisen_yerel_not_ezilmez(self):
+        self.seeded()
+        (self.remote / "not-1.md").write_text(note("not-1", "uzakta değişti"))
+        real = sync.plan
+
+        def plan(*args, **kw):
+            p = real(*args, **kw)
+            (self.local / "not-1.md").write_text(note("not-1", "kullanıcı o arada yazdı"))
+            return p
+
+        self.patch(sync, "plan", plan)
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("kullanıcı o arada yazdı", self.read(self.local, "not-1.md"))
+        self.assertIn("yeniden koş", self.state("DIKKAT.md").read_text(encoding="utf-8"))
+
+    def test_plan_ile_silme_arasinda_degisen_yerel_not_silinmez(self):
+        self.seeded()
+        (self.remote / "not-2.md").unlink()
+        real = sync.plan
+
+        def plan(*args, **kw):
+            p = real(*args, **kw)
+            (self.local / "not-2.md").write_text(note("not-2", "kullanıcı o arada yazdı"))
+            return p
+
+        self.patch(sync, "plan", plan)
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("kullanıcı o arada yazdı", self.read(self.local, "not-2.md"))
+
+    def test_gonderimden_sonra_yapilan_yerel_duzenleme_kaybolmaz(self):
+        """Ortak sürüm yerel dosyadan yeniden okunursa o arada yazılan düzenleme ortak sayılır ve
+        sonraki koşu onu öteki taraftaki eski içerikle ezer."""
+        self.seeded()
+        (self.local / "not-0.md").write_text(note("not-0", "ilk düzenleme"))
+        real = sync.Cift.push
+
+        def push(c, *args, **kw):
+            real(c, *args, **kw)
+            (self.local / "not-0.md").write_text(note("not-0", "ikinci düzenleme"))
+
+        self.patch(sync.Cift, "push", push)
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 0, out)
+        self.patch(sync.Cift, "push", real)
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ikinci düzenleme", self.read(self.local, "not-0.md"))
+        self.assertIn("ikinci düzenleme", self.read(self.remote, "not-0.md"))
+
+    def _remote_changes_before_commit(self, name, text):
+        """Öteki taraf son denetimden sonra, yazma başlamadan hemen önce değişir."""
+        real = sync.Cift.push
+
+        def push(c, *args, **kw):
+            (self.remote / name).write_text(text)
+            return real(c, *args, **kw)
+
+        self.patch(sync.Cift, "push", push)
+
+    def test_son_denetimden_sonra_degisen_uzak_not_ezilmez(self):
+        self.seeded()
+        (self.local / "not-0.md").write_text(note("not-0", "yerelde değişti"))
+        self._remote_changes_before_commit("not-0.md", "uzakta son anda yazıldı\n")
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(self.read(self.remote, "not-0.md"), "uzakta son anda yazıldı\n")
+        self.assertEqual([p.name for p in self.remote.iterdir() if p.name.startswith(".")], [],
+                         "gönderilen geçici dosya geride kalmaz")
+
+    def test_son_denetimden_sonra_degisen_uzak_not_silinmez(self):
+        self.seeded()
+        (self.local / "not-0.md").unlink()
+        self._remote_changes_before_commit("not-0.md", "uzakta son anda yazıldı\n")
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(self.read(self.remote, "not-0.md"), "uzakta son anda yazıldı\n")
+
+    # --- kuru koşu ve durum dosyaları ---------------------------------------------
+
+    def test_kuru_kosu_durum_dizinine_yazmaz(self):
+        self.seeded()
+        if os.path.lexists(self.state(".kilit")):
+            os.unlink(self.state(".kilit"))
+        shutil.rmtree(self.state("uzak"))
+        (self.remote / "yeni.md").write_text("yeni\n")
+        before = sorted(str(p.relative_to(self.tmp)) for p in (self.tmp / "durum").rglob("*"))
+        rc, out = self.run_sync("--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("sunucu->dizustu: yeni.md", out)
+        after = sorted(str(p.relative_to(self.tmp)) for p in (self.tmp / "durum").rglob("*"))
+        self.assertEqual(after, before)
+
+    def test_kuru_kosu_cakismayi_kodla_soyler(self):
+        self.seeded()
+        (self.local / "not-0.md").write_text(note("not-0", "yerel sürüm"))
+        (self.remote / "not-0.md").write_text(note("not-0", "uzak sürüm"))
+        rc, out = self.run_sync("--dry-run")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ÇAKIŞMA: not-0.md", out)
+
+    def test_durum_dosyalari_bagin_icinden_yazilmaz(self):
+        self.seeded()
+        victim = self.tmp / "kurban.txt"
+        victim.write_text("KURBAN\n")
+        if os.path.lexists(self.state(".kilit")):
+            os.unlink(self.state(".kilit"))
+        os.symlink(victim, self.state(".kilit"))
+        rc, _ = self.run_sync()
+        self.assertEqual(victim.read_text(), "KURBAN\n", ".kilit bağının hedefi kırpılmamalı")
+        os.unlink(self.state(".kilit"))
+        self.state("DIKKAT.md").unlink() if self.state("DIKKAT.md").exists() else None
+        os.symlink(victim, self.state("DIKKAT.md"))
+        (self.local / "not-0.md").write_text(note("not-0", "yerel sürüm"))
+        (self.remote / "not-0.md").write_text(note("not-0", "uzak sürüm"))
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(victim.read_text(), "KURBAN\n", "DIKKAT.md bağının hedefi ezilmemeli")
+        self.assertFalse(self.state("DIKKAT.md").is_symlink())
+
+    def test_bag_olan_yerel_kok_icerigiyle_yedeklenir(self):
+        real = self.tmp / "gercek-hafiza"
+        self.local.rename(real)
+        self.local.symlink_to(real)
+        self.seeded()
+        (real / "not-0.md").write_text(note("not-0", "değişti"))
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 0, out)
+        backup = next(self.state("yedekler").glob("*-dizustu.tgz"))
+        with tarfile.open(backup) as tar:
+            files = [m.name for m in tar.getmembers() if m.isfile()]
+        self.assertIn("./not-0.md", files)
+
+    def test_yedekler_yalniz_sahibince_okunur_ve_birbirini_ezmez(self):
+        self.seeded()
+        c = sync.Cift("deneme")
+        fixed = datetime.datetime(2026, 1, 2, 3, 4, 5)
+
+        class Saat(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed
+
+        self.patch(sync, "datetime", types.SimpleNamespace(datetime=Saat))
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        c.backup(self.local, "dizustu")
+        (self.local / "not-0.md").write_text(note("not-0", "değişti"))
+        c.backup(self.local, "dizustu")
+        archives = sorted(self.state("yedekler").glob("*.tgz"))
+        self.assertEqual(len(archives), 2, "aynı saniyedeki ikinci yedek ilkini ezmemeli")
+        for a in archives:
+            self.assertEqual(a.stat().st_mode & 0o077, 0, a.name)
+        self.assertEqual(self.state("yedekler").stat().st_mode & 0o077, 0)
+
+    # --- init --force -------------------------------------------------------------
+
+    def test_init_force_kosan_eslesmenin_ortagina_dokunmaz(self):
+        self.seeded()
+        (self.remote / "not-0.md").write_text(note("not-0", "uzakta değişti"))
+        before = sorted(p.name for p in self.state("ortak").iterdir())
+        fd = os.open(self.state(".kilit"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        rc, out = self.init("--force")
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(sorted(p.name for p in self.state("ortak").iterdir()), before)
+
+    def test_yarida_kalan_init_sonrasi_esitleme_durur(self):
+        self.seeded()
+        (self.local / "not-0.md").write_text(note("not-0", "yerel sürüm"))
+        real = sync.copy_regular
+        calls = []
+
+        def copy_regular(src, dst, *args, **kw):
+            calls.append(dst)
+            if len(calls) == 3:
+                raise OSError("disk doldu")
+            return real(src, dst, *args, **kw)
+
+        self.patch(sync, "copy_regular", copy_regular)
+        with self.assertRaises(OSError):
+            self.init("--force")
+        self.patch(sync, "copy_regular", real)
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("init", self.state("DIKKAT.md").read_text(encoding="utf-8"))
+        self.assertIn("yerel sürüm", self.read(self.local, "not-0.md"))
+        rc, out = self.init("--force")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.run_sync()
+        self.assertIn(rc, (0, 1), out)
+
+    # --- birleştirme yer tutucusu ---------------------------------------------------
+
+    def test_birlestirme_not_metnindeki_yer_tutucuya_dokunmaz(self):
+        text = "gövde\nikinci satır __memory_sync_modified__ burada\nüçüncü satır\ndördüncü\nbeşinci"
+        self.both("yt.md", note("yt", text))
+        self.both("a.md", "a\n")
+        self.init()
+        base = self.read(self.local, "yt.md")
+        (self.local / "yt.md").write_text(base.replace("gövde", "gövde (yerel)").replace("10:00", "11:00"))
+        (self.remote / "yt.md").write_text(base.replace("beşinci", "beşinci (uzak)").replace("10:00", "12:00"))
+        rc, out = self.run_sync()
+        self.assertEqual(rc, 0, out)
+        merged = self.read(self.local, "yt.md")
+        self.assertIn("ikinci satır __memory_sync_modified__ burada", merged)
+        self.assertIn("modified: 2026-01-01T12:00:00.000Z", merged)
+
+    # --- takılan aktarım -----------------------------------------------------------
+
+    def test_takilan_aktarim_kilidi_birakir(self):
+        self.seeded()
+        (self.remote / "not-0.md").write_text(note("not-0", "uzakta değişti"))
+        fake = self.tmp / "sahte-bin"
+        fake.mkdir()
+        (fake / "rsync").write_text("#!/bin/sh\nsleep 120 &\nsleep 120\n")
+        (fake / "rsync").chmod(0o755)
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import sync; "
+                "sync.TRANSFER_TIMEOUT = 2; sys.exit(sync.main(['--name', 'deneme']))")
+        env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}")
+        try:
+            p = subprocess.run([sys.executable, "-c", code, str(Path(sync.__file__).parent)],
+                               capture_output=True, text=True, env=env, timeout=30)
+        except subprocess.TimeoutExpired:
+            self.fail("takılan rsync 30 saniyede durdurulmadı")
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertIn("bitmedi", self.state("esitleme.log").read_text(encoding="utf-8"))
 
     # --- hook --------------------------------------------------------------------
 
@@ -453,15 +753,22 @@ class Girdi(unittest.TestCase):
         cfg.update(kw)
         return sync.Cift("deneme", cfg)
 
-    def test_silme_komutu_tirnaklidir(self):
-        cmd = self.cift().delete_command(["a.md", "b+c.md"])
-        self.assertEqual(cmd[-2], "sunucu")
-        self.assertEqual(cmd[-1], "cd -- .claude/projects/-ev-proje/memory && rm -f -- a.md b+c.md")
+    def test_yazma_betigi_tirnaklidir(self):
+        h = "a" * 64
+        script = self.cift().commit_script({"b+c.md": (None, h)}, {"a.md": h})
+        self.assertIn("ayni b+c.md -\n", script)
+        self.assertIn("mv -f -- .memory-sync-gelen-b+c.md b+c.md || exit 6", script)
+        self.assertIn("rm -f -- a.md || exit 6", script)
+        head = sync.REMOTE_HEAD.format(dir=sync.shlex.quote(self.cift().remote_dir))
+        self.assertIn("cd -- .claude/projects/-ev-proje/memory ", head)
 
-    def test_silme_tuhaf_adi_reddeder(self):
+    def test_yazma_betigi_tuhaf_adi_reddeder(self):
+        h = "a" * 64
         for bad in ("../x.md", "a b.md", "-rf.md", "x.md; rm -rf ~", "x"):
             with self.assertRaises(sync.Hata, msg=bad):
-                self.cift().delete_command([bad])
+                self.cift().commit_script({}, {bad: h})
+            with self.assertRaises(sync.Hata, msg=bad):
+                self.cift().commit_script({bad: (None, h)}, {})
 
     def test_uzak_dizin_ve_makine_adi_denetlenir(self):
         for bad in ("a b", "x; rm -rf ~", "$(whoami)", "a'b"):
@@ -470,6 +777,12 @@ class Girdi(unittest.TestCase):
         for bad in ("-oProxyCommand=x", "a b", "x;y"):
             with self.assertRaises(sync.Hata, msg=bad):
                 self.cift(uzak=bad)
+
+    def test_uzak_dizin_ev_dizininin_disina_cikamaz(self):
+        for bad in ("/etc", "/", "~/../x", "../x", "a/../../b", "a/..", "~root/x", "~", "~/"):
+            with self.assertRaises(sync.Hata, msg=bad):
+                self.cift(uzak_dizin=bad)
+        self.assertEqual(self.cift(uzak_dizin="a/..b/c").remote_dir, "a/..b/c")
 
     def test_tilde_oneki_ev_dizinine_gore_okunur(self):
         self.assertEqual(self.cift(uzak_dizin="~/.claude/x").remote_dir, ".claude/x")
