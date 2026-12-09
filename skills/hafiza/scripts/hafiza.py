@@ -345,8 +345,6 @@ def load_config() -> tuple[str | None, list[Defter]]:
                     if x.startswith(y) or y.startswith(x):
                         raise ConfigError(f"defter '{a.ad}' ve '{b.ad}' önekleri örtüşüyor; "
                                           "bir oturum tek bir deftere düşmelidir")
-    if os.environ.get("HAFIZA_TRANSCRIPT_PREFIX"):
-        log("HAFIZA_TRANSCRIPT_PREFIX yok sayıldı: kapsamı ayar.json'daki defterler belirliyor")
     return makine, out
 
 
@@ -1494,6 +1492,8 @@ def cmd_status(a) -> int:
     now = now_local()
     role = f" · rol: {CUR.rol}" + (f" · makine: {MAKINE}" if MAKINE else "") if CUR.rol != "tek" else ""
     print(f"{book_label()}kayıtlar: {tilde(RECORDS)} · başlangıç: {start_date() or '-'}{role}")
+    if not CUR.hepsi and os.environ.get("HAFIZA_TRANSCRIPT_PREFIX"):
+        print("  not: HAFIZA_TRANSCRIPT_PREFIX yok sayılıyor; kapsamı ayar.json'daki defterler belirliyor")
     for name, d in (("günlük", DAILY_DIR), ("haftalık", WEEKLY_DIR), ("aylık", MONTHLY_DIR)):
         files = sorted(p.name for p in d.glob("*.md")) if d.is_dir() else []
         print(f"  {name}: {len(files)} dosya" + (f", son: {files[-1]}" if files else ""))

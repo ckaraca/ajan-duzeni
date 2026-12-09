@@ -54,6 +54,22 @@ transkript              tam metin; her günlük yolunu taşır
 Günlük ve haftalık katman gerçek transkriptlerle denendi.
 Aylık katman yalnız sentetik verilerle sınandı; ilk gerçek aylık özet Ocak 2027 başında üretilir.
 
+### Birden çok iş, birden çok makine
+
+Tek makinede tek iş yapıyorsan bu bölümü atla: ayar dosyası yoksa hiçbir şey değişmez.
+
+- **Defter.** Birkaç ayrı işin yürüdüğü makinede kayıtlar deftere ayrılır; defter bir dizin öneki listesidir. A işinin günlüğüne B işinin oturumu girmez, oturum başındaki özet de yalnız kendi defterinin dizinlerinde açılan oturuma verilir.
+- **Ana makine ve uydular.** İki makinede çalışıyorsan aynı haftaya iki ayrı, birbirinden habersiz özet düşer. Bunun yerine her makine yalnız kendi günlüğünü yazar; SSH ile ötekine ulaşabilen "ana" makine uyduların günlüklerini çeker, haftalığı ve aylığı tek başına üretir ve uydulara gönderir.
+- **Kaynak `gün@makine`.** Birleşik özetteki her satır hangi makinenin hangi günlüğüne dayandığını gösterir; listede olmayan çifte dayanan satır yazılmaz.
+- **Geç gelen günlük beklenmez.** Uydu kapalıyken yazılmış haftalık, günlük sonradan gelince kendiliğinden yeniden üretilir; eskisi yanında kalır.
+- **Gelen dosyaya güvenilmez.** Adı, türü ve başlığı tutmayan dosya alınmaz, var olan kopyanın üzerine yazılmaz; ulaşılamayan uydu ana makinenin kendi kaydını durdurmaz.
+
+Ayar ve yerleşim: [skills/hafiza/SKILL.md](skills/hafiza/SKILL.md#birden-çok-iş-birden-çok-makine).
+
+Sınandığı kadarı: defter, roller, taşıma ve yeniden üretim iki sahte makineyle (sahte `ssh`, gerçek `rsync`) macOS ve Linux'ta test edildi.
+Gerçek kullanımda bir dizüstü bir sunucunun dokuz günlüğünü çekti ve bir haftayı iki makinenin on dört günlüğünden gerçek modelle birleştirdi.
+Uyduya gönderme, geç gelen günlükle kendiliğinden yeniden üretim ve aylık katman gerçek iki makine arasında henüz yaşanmadı.
+
 ## Hafıza iki makinede: memory-sync
 
 Kural tarafı (ajanın not defteri, `~/.claude/projects/<proje>/memory/`) makineye bağlıdır.
@@ -166,7 +182,7 @@ Testler model çağırmaz ve ağa çıkmaz.
 ## Ne nereden geldi
 
 - **Her gün kullanılan, genelleştirilen:** `codex-parallel-guard.py`, `heavy-job-warn.py` (asıl sürümü tek bir makine adına ve bir projenin test sunucusu betiğine bağlı), `memory-index-guard.sh`, `find-session`, `ikinci-goz/agy-run`. Projeye özgü adlar ve yollar çıkarıldı, ayarlar ortam değişkenine taşındı.
-- **Bu düzenle birlikte yazılan:** `hafiza` (Aralık 2026); `memory-sync` ve `kur.sh` (sunumdan sonra, geliştirme bir sunucudan dizüstüne taşınırken).
+- **Bu düzenle birlikte yazılan:** `hafiza` (Aralık 2026); `memory-sync`, `kur.sh` ve `hafiza`'nın defter ve çok makine desteği (sunumdan sonra, geliştirme bir sunucudan dizüstüne taşınırken).
 - **Bu depo için yazılan:** `secret-guard.py`. Asıl koruma bir projenin sır ekleme skill'ine bağlı ve o projenin kabuk ayrıştırıcısını kullanıyor; buradaki sürüm bağımsız ve daha dar. `tdd-strict`, `tdd-strict-tr` ve kalkan testi örneği.
 
 Hook'lar bir kum havuzu değildir.
