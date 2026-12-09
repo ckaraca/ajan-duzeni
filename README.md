@@ -29,6 +29,8 @@ Hepsi [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) için 
 | 03:00 | Gece kimse bakmıyor; kayıt bakıyor | [skills/hafiza](skills/hafiza/SKILL.md) |
 | Günün dökümü | Bağlam sohbetle değil, dosyayla taşınır | [skills/hafiza](skills/hafiza/SKILL.md), [skills/find-session](skills/find-session/SKILL.md) |
 | Yarın sabah | Bir kurumda nereden başlanır | [sablonlar/kural-dosyasi.md](sablonlar/kural-dosyasi.md) |
+| Sunumdan sonra | İki makine, tek hafıza | [skills/memory-sync](skills/memory-sync/SKILL.md) |
+| Sunumdan sonra | Kurulum tek komut, tekrar koşulabilir | [kur.sh](kur.sh) |
 
 ## Hafıza: günlük, haftalık, aylık
 
@@ -52,7 +54,71 @@ transkript              tam metin; her günlük yolunu taşır
 Günlük ve haftalık katman gerçek transkriptlerle denendi.
 Aylık katman yalnız sentetik verilerle sınandı; ilk gerçek aylık özet Ocak 2027 başında üretilir.
 
+## Hafıza iki makinede: memory-sync
+
+Kural tarafı (ajanın not defteri, `~/.claude/projects/<proje>/memory/`) makineye bağlıdır.
+Aynı projede bir dizüstünde ve bir sunucuda, iki ayrı hesapla çalışıyorsan bir makinede öğrenilen ders ötekine gitmez.
+[`skills/memory-sync`](skills/memory-sync/SKILL.md) iki dizini dosya başına üç yollu karşılaştırmayla eşitler:
+
+- Tek tarafta değişen not öteki tarafa gider; iki tarafta da değişen not satır satır birleştirilir.
+- Birleşmeyen not **iki tarafta da olduğu gibi kalır** ve bir sonraki oturumun başında söylenir. Betik bir tarafı seçmez.
+- Yazmadan önce iki tarafın yedeği alınır; notlarının çoğunu yitirmiş bir taraf "silme isteği" sayılmaz, eşitleme durur.
+- Her makinenin kendini anlatan notu (`machine-context.md`) yolculuk etmez.
+
+Betik yalnız bir makinede koşar ve ötekine SSH ile gider; notlar hiçbir dış servise uğramaz.
+Gerçek kullanımda bugüne kadar yalnız kopyalama görüldü; birleştirme, çakışma, silme ve güvenlik ağı test dizinleriyle sınandı.
+
+```bash
+./kur.sh --skills hafiza,tdd-strict-tr,find-session,memory-sync
+~/.claude/skills/memory-sync/sync.py init --name proje \
+    --local ~/.claude/projects/-Users-ben-proje/memory \
+    --remote sunucu --remote-dir .claude/projects/-home-ben-proje/memory \
+    --local-label dizustu --remote-label sunucu
+~/.claude/skills/memory-sync/sync.py --dry-run
+```
+
 ## Kurulum
+
+```bash
+git clone https://github.com/ckaraca/ajan-duzeni
+cd ajan-duzeni
+./kur.sh --dry-run   # ne yapacağını söyler, hiçbir şey yazmaz
+./kur.sh
+```
+
+[`kur.sh`](kur.sh) tekrar koşulabilir; ikinci koşu hiçbir şeyi değiştirmez.
+Üç söz verir:
+
+- **Sende farklı duran dosyaya dokunmaz.** Aynı adlı bir skill ya da hook'un kendi sürümün varsa farkı söyler ve o skill'in hiçbir dosyasına dokunmadan geçer (yarısı senin yarısı deponun bir skill bırakmaz). `--overwrite` üzerine yazar; eskisi yanında `.onceki-*` adıyla, yalnız senin okuyabileceğin biçimde kalır. Hedef bir bağsa bağın içinden yazılmaz: bağ "farklı" sayılır, `--overwrite` bağın kendisini saklar ve yerine dosyayı koyar. Dosyalar geçici bir adla yazılıp yerine taşınır; yarıda kesilen kurulum yarım dosya bırakmaz. İçeriği aynı ama çalıştırma izni düşmüş bir betiğin izni geri verilir.
+- **`settings.json` dosyana yalnız ekler.** Var olan hook'ların, izinlerin ve ayarların yerinde kalır; bir hook zaten bağlıysa ikinci kez eklenmez. Değişiklikten önce yedeği alınır. Dosya okunamıyorsa ya da beklenen biçimde değilse hiçbir şey yazılmadan durur; kurulum sırasında başkası değiştirdiyse onun değişikliğini ezmez, durur. Aynı anda iki `kur.sh` koşmaz (`~/.claude/.kur-kilit`).
+- **Gece işini bir kez kurar.** Linux'ta `crontab` satırı, macOS'ta `launchd` işi (`com.ajan-duzeni.hafiza`). İkisi de `claude` ve `python3`'ün kurulum anındaki yerini `PATH`'e yazar. Kaydı sonradan elle değiştirdiysen (saat, `HAFIZA_*` değişkenleri) ikinci koşu ona dokunmaz, farkı söyler. `crontab -l` "crontab yok" dışında bir nedenle okunamıyorsa öteki işlerini silmemek için hiçbir şey yazmaz; aynı satır birden çok kez duruyorsa teke indirir. macOS'ta yeni iş yüklenemezse eski kayıt geri yazılır ve yeniden yüklenir.
+
+| Seçenek | Ne yapar |
+|---|---|
+| `--skills all` ya da liste | Hangi skill'ler kurulur. Varsayılan: `hafiza`, `tdd-strict-tr`, `find-session`. `ikinci-goz` Antigravity CLI ve bubblewrap ister; `memory-sync` kurulduktan sonra `init` ister. |
+| `--hooks all`, `none` ya da liste | Hangi hook'lar kopyalanır ve bağlanır: `hafiza`, `memory-sync`, `codex-parallel-guard`, `heavy-job-warn`, `secret-guard`, `memory-index-guard`. Varsayılan hepsi; skill'i kurulmayan ya da sende farklı bir sürümü duran hook bağlanmaz. |
+| `--no-schedule` | Gece işini kurmaz. |
+| `--time SS:DD` | Gece işinin saati. Varsayılan `03:00`. |
+| `--overwrite` | Farklı duran dosyanın ve elle değiştirilmiş gece işi kaydının üzerine yazar, eskisini saklar. |
+
+Hook'ların ortam değişkenleri her hook'un başında ve [`hooks/settings.example.json`](hooks/settings.example.json) içindeki `env` bloğunda yazılıdır; `kur.sh` bu bloğu kendiliğinden yazmaz.
+`heavy-job-warn.py`, `HEAVY_WARN_HOSTS` boşken susar; uyarmasını istediğin makinenin adını ver.
+
+macOS'ta gece işi `cron` ile değil `launchd` ile kurulur: kapağı kapalı bir dizüstünde `cron` kaçan koşuyu yapmaz, `launchd` makine uyanınca yapar.
+
+### Geçmiş günler
+
+Kayıtlar ilk koşunun gününden başlar (`~/.claude/hafiza/baslangic`).
+Geçmiş günleri de yazmak istersen, transkriptler duruyorsa, o dosyaya daha eski bir tarih yaz ve günlükleri üret:
+
+```bash
+mkdir -p ~/.claude/hafiza && echo 2026-12-01 > ~/.claude/hafiza/baslangic
+~/.claude/skills/hafiza/hafiza.sh daily --catchup 14
+```
+
+### Elle kurulum
+
+`kur.sh`'ın yaptığı adımlar:
 
 ```bash
 git clone https://github.com/ckaraca/ajan-duzeni
@@ -79,15 +145,9 @@ mkdir -p ~/.claude/hafiza/log
 ~/.claude/skills/hafiza/hafiza.sh status
 ```
 
-Kayıtlar ilk koşunun gününden başlar (`~/.claude/hafiza/baslangic`).
-Geçmiş günleri de yazmak istersen, transkriptler duruyorsa, o dosyaya daha eski bir tarih yaz ve günlükleri üret:
+macOS'ta `crontab` satırı yerine `~/Library/LaunchAgents/` altına bir `launchd` işi yaz; `./kur.sh --dry-run` hangi dosyayı yazacağını söyler.
 
-```bash
-mkdir -p ~/.claude/hafiza && echo 2026-12-01 > ~/.claude/hafiza/baslangic
-~/.claude/skills/hafiza/hafiza.sh daily --catchup 14
-```
-
-Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-session testleri ve kalkan örneği), `claude` CLI (hafıza özetleri).
+Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-session testleri ve kalkan örneği), `claude` CLI (hafıza özetleri), `rsync`, `ssh` ve `git` (memory-sync; öteki makinede yalnız `sh`, `find`, `rsync` ve `sha256sum` ya da `shasum`).
 `ikinci-goz` ayrıca Antigravity CLI ve `bubblewrap` ister.
 
 ## Testler
@@ -95,6 +155,8 @@ Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-ses
 ```bash
 python3 -m unittest discover -s skills/hafiza/tests
 python3 -m unittest discover -s hooks/tests
+python3 -m unittest discover -s kurulum/tests
+python3 -m unittest discover -s skills/memory-sync/tests
 node skills/find-session/scripts/__tests__/index.js
 node --test sablonlar/kalkan-testi/kalkan.test.mjs
 ```
@@ -104,7 +166,7 @@ Testler model çağırmaz ve ağa çıkmaz.
 ## Ne nereden geldi
 
 - **Her gün kullanılan, genelleştirilen:** `codex-parallel-guard.py`, `heavy-job-warn.py` (asıl sürümü tek bir makine adına ve bir projenin test sunucusu betiğine bağlı), `memory-index-guard.sh`, `find-session`, `ikinci-goz/agy-run`. Projeye özgü adlar ve yollar çıkarıldı, ayarlar ortam değişkenine taşındı.
-- **Bu düzenle birlikte yazılan:** `hafiza` (Aralık 2026).
+- **Bu düzenle birlikte yazılan:** `hafiza` (Aralık 2026); `memory-sync` ve `kur.sh` (sunumdan sonra, geliştirme bir sunucudan dizüstüne taşınırken).
 - **Bu depo için yazılan:** `secret-guard.py`. Asıl koruma bir projenin sır ekleme skill'ine bağlı ve o projenin kabuk ayrıştırıcısını kullanıyor; buradaki sürüm bağımsız ve daha dar. `tdd-strict`, `tdd-strict-tr` ve kalkan testi örneği.
 
 Hook'lar bir kum havuzu değildir.
