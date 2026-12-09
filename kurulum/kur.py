@@ -25,11 +25,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import filecmp
 import json
 import os
 import plistlib
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -74,20 +77,86 @@ def repo_files(src: Path) -> list[Path]:
                   if p.is_file() and not any(_skipped(x) for x in [p, *p.relative_to(src).parents]))
 
 
+EXEC = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+
+
+def compare(src: Path, dst: Path) -> str:
+    """Hedef depodaki dosyaya göre ne durumda? yok | ayni | izin | farkli.
+
+    Hedef bir bağsa (gösterdiği yer olmasa bile) farklı sayılır: içinden yazılırsa bağın
+    gösterdiği dosya, belki ~/.claude dışında bir dosya, ezilirdi. `izin`: içerik aynı ama
+    depoda çalıştırılabilir olan dosyanın çalıştırma izni sende yok.
+    """
+    if os.path.islink(dst):
+        return "farkli"
+    if not os.path.lexists(dst):
+        return "yok"
+    if not dst.is_file() or not filecmp.cmp(src, dst, shallow=False):
+        return "farkli"
+    if src.stat().st_mode & EXEC and not dst.stat().st_mode & stat.S_IXUSR:
+        return "izin"
+    return "ayni"
+
+
+def save_copy(src: Path, keep: Path) -> Path:
+    """`src`in içeriğini `keep` adıyla saklar; yalnız sahibi okur, var olan bir yedeğin üzerine yazmaz."""
+    for i in range(1, 100):
+        path = keep if i == 1 else keep.with_name(f"{keep.name}-{i}")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            shutil.copyfileobj(inp, out)
+        return path
+    raise Vazgec(f"yedek için boş bir ad bulunamadı: {keep}")
+
+
+def copy_atomic(src: Path, dst: Path) -> None:
+    """Geçici bir kardeş dosyaya kopyalar, sonra adın üzerine taşır.
+
+    Yarıda kesilen kurulum yarım dosya bırakmaz (yarım dosya bir sonraki koşuda "sende farklı"
+    sayılır ve kurulumu durdururdu); hedef bir bağsa bağın kendisi değişir, gösterdiği dosya değil.
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".yaziliyor-", dir=dst.parent)
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            shutil.copyfileobj(inp, out)
+        shutil.copystat(src, tmp)
+        os.replace(tmp, dst)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def place(src: Path, dst: Path, overwrite: bool, dry: bool, stamp: str) -> str:
-    """Tek dosya. Dönüş: kuruldu | ayni | farkli | yazildi."""
-    if not dst.exists():
+    """Tek dosya. Dönüş: kuruldu | ayni | izin | farkli | yazildi."""
+    state = compare(src, dst)
+    if state == "yok":
         if not dry:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            copy_atomic(src, dst)
         return "kuruldu"
-    if filecmp.cmp(src, dst, shallow=False):
+    if state == "ayni":
         return "ayni"
+    if state == "izin":
+        # İçerik deponunki; yalnız çalıştırma izni eksik (hook ve gece işi onu doğrudan çağırır).
+        if not dry:
+            os.chmod(dst, dst.stat().st_mode | (src.stat().st_mode & EXEC))
+        return "izin"
     if not overwrite:
         return "farkli"
     if not dry:
-        shutil.copy2(dst, dst.with_name(dst.name + f".onceki-{stamp}"))
-        shutil.copy2(src, dst)
+        keep = dst.with_name(dst.name + f".onceki-{stamp}")
+        if os.path.islink(dst):
+            # Bağın kendisi saklanır; gösterdiği dosyaya dokunulmaz.
+            while os.path.lexists(keep):
+                keep = keep.with_name(keep.name + "-")
+            os.rename(dst, keep)
+        else:
+            save_copy(dst, keep)
+        copy_atomic(src, dst)
     return "yazildi"
 
 
@@ -98,16 +167,23 @@ def install_tree(src: Path, dst: Path, overwrite: bool, dry: bool, stamp: str) -
     Eksikleri tamamlayıp farklıları bırakmak, yarısı senin yarısı deponun olan bir skill üretirdi.
     """
     pairs = [(f, dst if src.is_file() else dst / f.relative_to(src)) for f in repo_files(src)]
-    differs = [t for f, t in pairs if t.exists() and not filecmp.cmp(f, t, shallow=False)]
-    out: dict[str, list[str]] = {"kuruldu": [], "ayni": [], "farkli": [], "yazildi": [], "bekleyen": []}
+    states = {t: compare(f, t) for f, t in pairs}
+    differs = [t for f, t in pairs if states[t] == "farkli"]
+    out: dict[str, list[str]] = {"kuruldu": [], "ayni": [], "izin": [], "farkli": [], "yazildi": [], "bekleyen": []}
     if differs and not overwrite:
         out["farkli"] = [str(t) for t in differs]
-        out["bekleyen"] = [str(t) for f, t in pairs if not t.exists()]
-        out["ayni"] = [str(t) for f, t in pairs if t.exists() and t not in differs]
+        out["bekleyen"] = [str(t) for f, t in pairs if states[t] == "yok"]
+        out["ayni"] = [str(t) for f, t in pairs if states[t] in ("ayni", "izin")]
         return out
     for f, target in pairs:
         out[place(f, target, overwrite, dry, stamp)].append(str(target))
     return out
+
+
+def skill_compatible(name: str, claude: Path) -> bool:
+    """Sende kurulu duran skill depodakiyle aynı mı (eksik dosyası da yok mu)?"""
+    r = install_tree(REPO / "skills" / name, claude / "skills" / name, False, True, "")
+    return not r["farkli"] and not r["bekleyen"] and not r["kuruldu"]
 
 
 # --- settings.json ---------------------------------------------------------------
@@ -133,11 +209,16 @@ def wanted_hooks(selected: set[str]) -> dict[str, list[dict]]:
     return out
 
 
+def read_settings(path: Path) -> bytes | None:
+    return path.read_bytes() if path.exists() else None
+
+
 def load_settings(path: Path) -> dict:
-    if not path.exists():
+    raw = read_settings(path)
+    if raw is None:
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(raw.decode("utf-8"))
     except ValueError as e:
         raise Vazgec(f"{path} geçerli JSON değil ({e}); elle düzeltmeden hiçbir şey yazılmadı")
     if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
@@ -145,6 +226,11 @@ def load_settings(path: Path) -> dict:
     for event, groups in data.get("hooks", {}).items():
         if not isinstance(groups, list) or not all(isinstance(g, dict) for g in groups):
             raise Vazgec(f"{path}: hooks.{event} bir blok listesi değil; hiçbir şey yazılmadı")
+        for g in groups:
+            inner = g.get("hooks", [])
+            if not isinstance(inner, list) or not all(isinstance(h, dict) for h in inner):
+                raise Vazgec(f"{path}: hooks.{event} içindeki bir bloğun 'hooks' alanı bir liste değil; "
+                             "hiçbir şey yazılmadı")
     return data
 
 
@@ -175,16 +261,17 @@ def merge_hooks(settings: dict, wanted: dict[str, list[dict]]) -> list[str]:
     return added
 
 
-def write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str | bytes) -> None:
     # settings.json bir dotfiles deposuna bağ olabilir: bağın yerine düz dosya koymak
     # kullanıcının düzenini bozar; asıl dosya yazılır, bağ yerinde kalır.
     if path.is_symlink():
         path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
+    data = text.encode("utf-8") if isinstance(text, str) else text
     fd, tmp = tempfile.mkstemp(prefix=".yaziliyor-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         if path.exists():
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
@@ -212,9 +299,16 @@ def job_path(home: Path) -> str:
     return ":".join(out)
 
 
+def _cron_quote(s: str) -> str:
+    # Kabuk için tırnak; cron ayrıca % işaretini satır sonu sayar, o da kaçırılır.
+    # Sıradan yollarda (boşluk, tırnak, % yok) satır eskisiyle bayt bayt aynıdır.
+    return shlex.quote(s).replace("%", "\\%")
+
+
 def cron_line(home: Path, hour: int, minute: int, path: str) -> str:
-    return (f"{minute} {hour} * * * PATH={path} {home}/.claude/skills/hafiza/hafiza.sh all "
-            f">> {home}/.claude/hafiza/log/cron.log 2>&1")
+    q = _cron_quote
+    return (f"{minute} {hour} * * * PATH={q(path)} {q(f'{home}/.claude/skills/hafiza/hafiza.sh')} all "
+            f">> {q(f'{home}/.claude/hafiza/log/cron.log')} 2>&1")
 
 
 def crontab_with(existing: str, line: str, overwrite: bool = False) -> tuple[str, str]:
@@ -224,14 +318,18 @@ def crontab_with(existing: str, line: str, overwrite: bool = False) -> tuple[str
     Yorum satırındaki eski kayıt sayılmaz.
     """
     lines = existing.splitlines()
-    for i, ln in enumerate(lines):
-        if JOB_MARK in ln and " all" in ln and not ln.lstrip().startswith("#"):
-            if ln.strip() == line:
-                return existing, "ayni"
-            if not overwrite:
-                return existing, "farkli"
-            lines[i] = line
-            return "\n".join(lines) + "\n", "degisti"
+    found = [i for i, ln in enumerate(lines) if JOB_MARK in ln and " all" in ln and not ln.lstrip().startswith("#")]
+    if found:
+        if len(found) == 1 and lines[found[0]].strip() == line:
+            return existing, "ayni"
+        # Aynı iş birden çok satırda: hepsi bizim satırımızsa fazlası sessizce silinir (her gece iki
+        # kez koşmasın); içlerinden biri elle değiştirilmişse ancak --overwrite ile.
+        if not all(lines[i].strip() == line for i in found) and not overwrite:
+            return existing, "farkli"
+        lines[found[0]] = line
+        for i in reversed(found[1:]):
+            del lines[i]
+        return "\n".join(lines) + "\n", "degisti"
     body = existing if existing.endswith("\n") or not existing else existing + "\n"
     return body + "# ajan-duzeni hafiza: günlük + vadesi gelen haftalık ve aylık özet\n" + line + "\n", "eklendi"
 
@@ -277,8 +375,10 @@ def schedule_launchd(home: Path, hour: int, minute: int, dry: bool, overwrite: b
     loaded = subprocess.run(["launchctl", "print", f"{domain}/{LAUNCHD_LABEL}"],
                             capture_output=True).returncode == 0
     when = f"her gün {hour:02d}:{minute:02d}"
+    previous = None
     if plist.exists():
-        same = plist.read_bytes() == want
+        previous = plist.read_bytes()
+        same = previous == want
         if same and loaded:
             return f"gece işi zaten kurulu ({plist}); dokunulmadı"
         if not same and not overwrite:
@@ -287,27 +387,47 @@ def schedule_launchd(home: Path, hour: int, minute: int, dry: bool, overwrite: b
         if dry:
             return f"gece işi {'yeniden yazılacak' if not same else 'yüklenecek'}: {plist} ({when})"
         if not same:
-            keep = plist.with_name(plist.name + f".onceki-{stamp}")
-            shutil.copy2(plist, keep)
-            os.chmod(keep, 0o600)  # elle eklenmiş ortam değişkenleri taşıyabilir
+            save_copy(plist, plist.with_name(plist.name + f".onceki-{stamp}"))  # ortam değişkenleri taşıyabilir
     elif dry:
         return f"gece işi kurulacak: {plist} ({when})"
     agents.mkdir(parents=True, exist_ok=True)
-    plist.write_bytes(want)
+    write_atomic(plist, want)
     if loaded:
         subprocess.run(["launchctl", "bootout", f"{domain}/{LAUNCHD_LABEL}"], capture_output=True)
     res = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
     if res.returncode != 0:
-        raise Vazgec(f"launchctl bootstrap başarısız: {res.stderr.strip()[:300]}")
+        msg = f"launchctl bootstrap başarısız: {res.stderr.strip()[:300]}"
+        # Eski iş durdurulmuştu; gece işsiz kalmasın diye eski kayıt geri yazılır ve yeniden yüklenir.
+        if previous is not None and previous != want:
+            write_atomic(plist, previous)
+        if loaded and previous is not None:
+            back = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+            msg += ("; eski gece işi geri yüklendi" if back.returncode == 0
+                    else f"; eski gece işi de yüklenemedi: {back.stderr.strip()[:200]}")
+        raise Vazgec(msg)
     return f"gece işi kuruldu: {plist} ({when}; uykuda kaçan koşu uyanınca yapılır)"
+
+
+def read_crontab(line: str) -> str:
+    """Var olan crontab. Hiç yoksa boş metin; başka bir nedenle okunamıyorsa durur.
+
+    Okunamayan crontab'ı boş saymak, ardından gelen yazmanın kullanıcının bütün öteki
+    işlerini silmesi demektir.
+    """
+    res = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    if res.returncode == 0:
+        return res.stdout
+    if "no crontab" in res.stderr.lower():
+        return ""
+    raise Vazgec(f"crontab okunamadı ({res.stderr.strip()[:200] or f'kod {res.returncode}'}); var olan işlere "
+                 f"dokunmamak için gece işi kurulmadı. Satır: {line}")
 
 
 def schedule_cron(home: Path, hour: int, minute: int, dry: bool, overwrite: bool, stamp: str) -> str:
     line = cron_line(home, hour, minute, job_path(home))
     if not shutil.which("crontab"):
         return "crontab yok; gece işi kurulmadı. Satır: " + line
-    res = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-    existing = res.stdout if res.returncode == 0 else ""
+    existing = read_crontab(line)
     new, state = crontab_with(existing, line, overwrite)
     when = f"her gün {hour:02d}:{minute:02d}"
     if state == "ayni":
@@ -321,9 +441,16 @@ def schedule_cron(home: Path, hour: int, minute: int, dry: bool, overwrite: bool
         # yedeği yalnız sahibi okuyabilmeli, crontab'ın kendisi gibi.
         keep = home / ".claude" / "hafiza" / f"crontab.onceki-{stamp}"
         keep.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(existing)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False, dir=keep.parent,
+                                         prefix=".crontab-") as tmp:
+            tmp.write(existing)
+        try:
+            save_copy(Path(tmp.name), keep)
+        finally:
+            os.unlink(tmp.name)
+    # Okuma ile yazma arasında crontab başka biri tarafından değiştirildiyse onun değişikliği ezilmez.
+    if read_crontab(line) != existing:
+        raise Vazgec("crontab kurulum sırasında değişti; dokunulmadı, yeniden koş")
     put = subprocess.run(["crontab", "-"], input=new, text=True, capture_output=True)
     if put.returncode != 0:
         raise Vazgec(f"crontab yazılamadı: {put.stderr.strip()[:300]}")
@@ -380,14 +507,31 @@ def main(argv=None) -> int:
         except ValueError:
             raise Vazgec(f"--time SS:DD biçiminde olmalı: {a.time!r}")
         # Skill'i kurulmayan (ve kurulu da olmayan) bir hook bağlanmaz: olmayan betiği çağırırdı.
+        # Kurulmayan ama sende duran skill depodakinden farklıysa hook'u yine bağlanmaz: o sürüm
+        # bu komutu tanımayabilir.
         for h in list(hooks):
             need = HOOKS[h][2]
-            if need and need not in skills and not (claude / "skills" / need).is_dir():
-                if named:
-                    print(f"  atlandı  hook {h}: {need} skill'i kurulu değil (--skills ile ekle)")
-                hooks.remove(h)
+            if need and need not in skills:
+                if not (claude / "skills" / need).is_dir():
+                    if named:
+                        print(f"  atlandı  hook {h}: {need} skill'i kurulu değil (--skills ile ekle)")
+                    hooks.remove(h)
+                elif not skill_compatible(need, claude):
+                    print(f"  atlandı  hook {h}: {need} skill'inin sende farklı bir sürümü var")
+                    hooks.remove(h)
+
+        lock = None
+        if not dry:
+            # Aynı anda iki kurulum settings.json ve crontab'ı okuyup birbirinin yazdığını ezmesin.
+            claude.mkdir(parents=True, exist_ok=True)
+            lock = open(claude / ".kur-kilit", "a")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Vazgec("başka bir kur.sh koşuyor; bitince yeniden dene")
 
         settings_path = claude / "settings.json"
+        settings_raw = read_settings(settings_path)
         settings = load_settings(settings_path)  # bozuksa burada, hiçbir şey yazılmadan durur
 
         print(f"ajan-duzeni kurulumu -> {claude}" + (" (kuru koşu)" if dry else ""))
@@ -402,7 +546,8 @@ def main(argv=None) -> int:
                       f"{len(r['bekleyen'])} dosya eksik); hiçbir dosyasına dokunulmadı")
             else:
                 print(f"  skill {s}: {len(r['kuruldu'])} yeni, {len(r['ayni'])} aynı, "
-                      f"{len(r['yazildi'])} üzerine yazıldı")
+                      f"{len(r['yazildi'])} üzerine yazıldı"
+                      + (f", {len(r['izin'])} dosyanın çalıştırma izni düzeltildi" if r["izin"] else ""))
         # Sende farklı sürümü duran bir skill'in hook'u bağlanmaz: o sürüm bu komutu tanımayabilir.
         for h in [h for h in hooks if HOOKS[h][2] in foreign]:
             print(f"  atlandı  hook {h}: {HOOKS[h][2]} skill'inin sende farklı bir sürümü var")
@@ -413,20 +558,24 @@ def main(argv=None) -> int:
                 continue
             r = install_tree(REPO / "hooks" / fname, claude / "hooks" / fname, a.overwrite, dry, stamp)
             differing += r["farkli"]
-            state = next(k for k in ("kuruldu", "ayni", "yazildi", "farkli") if r[k])
+            state = next(k for k in ("kuruldu", "ayni", "izin", "yazildi", "farkli") if r[k])
             print(f"  hook dosyası {fname}: " + {"kuruldu": "yeni", "ayni": "aynı", "yazildi": "üzerine yazıldı",
+                                               "izin": "aynı, çalıştırma izni düzeltildi",
                                                "farkli": "farklı (dokunulmadı)"}[state])
         for f in differing:
             print(f"  FARKLI   {f}: sendeki sürüm depodakinden farklı; --overwrite ile yazılır (eskisi saklanır)")
 
         added = merge_hooks(settings, wanted_hooks(set(hooks)))
         if added:
+            kept = None
             if not dry:
-                if settings_path.exists():
-                    shutil.copy2(settings_path, settings_path.with_name(f"settings.json.bak-ajan-duzeni-{stamp}"))
+                # Okuma ile yazma arasında settings.json değiştiyse (Claude Code ya da elle) o değişiklik ezilmez.
+                if read_settings(settings_path) != settings_raw:
+                    raise Vazgec(f"{settings_path} kurulum sırasında değişti; hook'lar eklenmedi, yeniden koş")
+                if settings_raw is not None:
+                    kept = save_copy(settings_path, settings_path.with_name(f"settings.json.bak-ajan-duzeni-{stamp}"))
                 write_atomic(settings_path, json.dumps(settings, ensure_ascii=False, indent=2) + "\n")
-            print(f"  settings.json: eklendi: {', '.join(added)}"
-                  + ("" if dry or not settings_path.exists() else f" (yedek: settings.json.bak-ajan-duzeni-{stamp})"))
+            print(f"  settings.json: eklendi: {', '.join(added)}" + (f" (yedek: {kept.name})" if kept else ""))
         else:
             print("  settings.json: eklenecek hook yok; dokunulmadı")
 
@@ -450,6 +599,10 @@ def main(argv=None) -> int:
         return 0
     except Vazgec as e:
         print(f"kur: {e}", file=sys.stderr)
+        return 1
+    except OSError as e:
+        # Yazılan her dosya önce geçici bir kardeşe gider; yarıda kalan kurulum yarım dosya bırakmaz.
+        print(f"kur: yazılamadı ({e}); yarım dosya bırakılmadı, yeniden koş", file=sys.stderr)
         return 1
 
 

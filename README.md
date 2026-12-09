@@ -89,14 +89,14 @@ cd ajan-duzeni
 [`kur.sh`](kur.sh) tekrar koşulabilir; ikinci koşu hiçbir şeyi değiştirmez.
 Üç söz verir:
 
-- **Sende farklı duran dosyaya dokunmaz.** Aynı adlı bir skill ya da hook'un kendi sürümün varsa farkı söyler ve o skill'in hiçbir dosyasına dokunmadan geçer (yarısı senin yarısı deponun bir skill bırakmaz). `--overwrite` üzerine yazar; eskisi yanında `.onceki-*` adıyla kalır.
-- **`settings.json` dosyana yalnız ekler.** Var olan hook'ların, izinlerin ve ayarların yerinde kalır; bir hook zaten bağlıysa ikinci kez eklenmez. Değişiklikten önce yedeği alınır. Dosya okunamıyorsa hiçbir şey yazılmadan durur.
-- **Gece işini bir kez kurar.** Linux'ta `crontab` satırı, macOS'ta `launchd` işi (`com.ajan-duzeni.hafiza`). İkisi de `claude` ve `python3`'ün kurulum anındaki yerini `PATH`'e yazar. Kaydı sonradan elle değiştirdiysen (saat, `HAFIZA_*` değişkenleri) ikinci koşu ona dokunmaz, farkı söyler.
+- **Sende farklı duran dosyaya dokunmaz.** Aynı adlı bir skill ya da hook'un kendi sürümün varsa farkı söyler ve o skill'in hiçbir dosyasına dokunmadan geçer (yarısı senin yarısı deponun bir skill bırakmaz). `--overwrite` üzerine yazar; eskisi yanında `.onceki-*` adıyla, yalnız senin okuyabileceğin biçimde kalır. Hedef bir bağsa bağın içinden yazılmaz: bağ "farklı" sayılır, `--overwrite` bağın kendisini saklar ve yerine dosyayı koyar. Dosyalar geçici bir adla yazılıp yerine taşınır; yarıda kesilen kurulum yarım dosya bırakmaz. İçeriği aynı ama çalıştırma izni düşmüş bir betiğin izni geri verilir.
+- **`settings.json` dosyana yalnız ekler.** Var olan hook'ların, izinlerin ve ayarların yerinde kalır; bir hook zaten bağlıysa ikinci kez eklenmez. Değişiklikten önce yedeği alınır. Dosya okunamıyorsa ya da beklenen biçimde değilse hiçbir şey yazılmadan durur; kurulum sırasında başkası değiştirdiyse onun değişikliğini ezmez, durur. Aynı anda iki `kur.sh` koşmaz (`~/.claude/.kur-kilit`).
+- **Gece işini bir kez kurar.** Linux'ta `crontab` satırı, macOS'ta `launchd` işi (`com.ajan-duzeni.hafiza`). İkisi de `claude` ve `python3`'ün kurulum anındaki yerini `PATH`'e yazar. Kaydı sonradan elle değiştirdiysen (saat, `HAFIZA_*` değişkenleri) ikinci koşu ona dokunmaz, farkı söyler. `crontab -l` "crontab yok" dışında bir nedenle okunamıyorsa öteki işlerini silmemek için hiçbir şey yazmaz; aynı satır birden çok kez duruyorsa teke indirir. macOS'ta yeni iş yüklenemezse eski kayıt geri yazılır ve yeniden yüklenir.
 
 | Seçenek | Ne yapar |
 |---|---|
 | `--skills all` ya da liste | Hangi skill'ler kurulur. Varsayılan: `hafiza`, `tdd-strict-tr`, `find-session`. `ikinci-goz` Antigravity CLI ve bubblewrap ister; `memory-sync` kurulduktan sonra `init` ister. |
-| `--hooks all`, `none` ya da liste | Hangi hook'lar kopyalanır ve bağlanır: `hafiza`, `memory-sync`, `codex-parallel-guard`, `heavy-job-warn`, `secret-guard`, `memory-index-guard`. Varsayılan hepsi; skill'i kurulmayan hook bağlanmaz. |
+| `--hooks all`, `none` ya da liste | Hangi hook'lar kopyalanır ve bağlanır: `hafiza`, `memory-sync`, `codex-parallel-guard`, `heavy-job-warn`, `secret-guard`, `memory-index-guard`. Varsayılan hepsi; skill'i kurulmayan ya da sende farklı bir sürümü duran hook bağlanmaz. |
 | `--no-schedule` | Gece işini kurmaz. |
 | `--time SS:DD` | Gece işinin saati. Varsayılan `03:00`. |
 | `--overwrite` | Farklı duran dosyanın ve elle değiştirilmiş gece işi kaydının üzerine yazar, eskisini saklar. |
@@ -147,7 +147,7 @@ mkdir -p ~/.claude/hafiza/log
 
 macOS'ta `crontab` satırı yerine `~/Library/LaunchAgents/` altına bir `launchd` işi yaz; `./kur.sh --dry-run` hangi dosyayı yazacağını söyler.
 
-Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-session testleri ve kalkan örneği), `claude` CLI (hafıza özetleri), `rsync`, `ssh` ve `git` (memory-sync).
+Gerekenler: Python 3.9+, Bash, `jq` (hafıza indeksi hook'u), Node 22+ (find-session testleri ve kalkan örneği), `claude` CLI (hafıza özetleri), `rsync`, `ssh` ve `git` (memory-sync; öteki makinede yalnız `sh`, `find`, `rsync` ve `sha256sum` ya da `shasum`).
 `ikinci-goz` ayrıca Antigravity CLI ve `bubblewrap` ister.
 
 ## Testler
