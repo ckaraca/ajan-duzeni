@@ -1250,8 +1250,9 @@ def push_records(u: dict) -> str:
             f = tmp / "giden" / r
             private_dir(f.parent)
             f.write_bytes(outbox[r])
+            os.chmod(f, 0o600)  # kayıtlar yalnız sahibince okunur; -p bu izni uyduya taşır
         (tmp / "liste").write_text("\n".join(send) + "\n", encoding="utf-8")
-        run_rsync([f"--files-from={tmp / 'liste'}", f"{tmp / 'giden'}/", f"{host}:{base}/"])
+        run_rsync(["-p", f"--files-from={tmp / 'liste'}", f"{tmp / 'giden'}/", f"{host}:{base}/"])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return f"{len(outbox)} kayıt, {len(send)} gönderildi"
