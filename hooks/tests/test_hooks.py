@@ -218,7 +218,9 @@ class SirKorumasi(unittest.TestCase):
         self.assertFalse(denied(out))
         for argv in (["bash", "-ec", "cat secrets/api_key"], ["/bin/dash", "-c", "cat .env"],
                      ["env", "X=1", "sh", "-c", "cat secrets/api_key"], ["sudo", "zsh", "-lc", "head .env"],
-                     ["bash", "-c", "bash -c 'cat secrets/api_key'"]):
+                     ["bash", "-c", "bash -c 'cat secrets/api_key'"],
+                     ["bash", "-c", "-e", "cat .env"], ["bash", "-c", "+x", "-o", "pipefail", "cat .env"],
+                     ["sh", "-c", "--", "cat secrets/api_key"], ["bash", "-c", "-O", "extglob", "cat .env"]):
             rc, out = run("secret-guard.py", bash(argv))
             self.assertTrue(denied(out), argv)
 

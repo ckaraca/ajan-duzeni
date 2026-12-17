@@ -203,9 +203,14 @@ def as_text(value):
         while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or argv[0] in PREFIXES | {"env"}):
             argv.pop(0)  # env X=1, sudo, exec ...: asıl komuta in
         if argv and os.path.basename(argv[0]) in SHELLS:
-            for i, a in enumerate(argv[1:-1], 1):
+            for i, a in enumerate(argv[1:], 1):
                 if re.fullmatch(r"-[a-z]*c[a-z]*", a):  # -c, -lc, -ec, -xc
-                    return argv[i + 1]
+                    # betik -c'den sonraki ilk seçenek olmayan argümandır: bash -c -e '…', -o pipefail, +x, -- atlanır
+                    rest, j = argv[i + 1:], 0
+                    while j < len(rest) and rest[j] != "--" and rest[j][:1] in "-+":
+                        j += 2 if rest[j] in ("-o", "+o", "-O", "+O") else 1
+                    j += j < len(rest) and rest[j] == "--"
+                    return rest[j] if j < len(rest) else shlex.join(argv)
         if argv and argv[0] == "apply_patch":
             return "\n".join(argv[1:])
         return shlex.join(argv)
