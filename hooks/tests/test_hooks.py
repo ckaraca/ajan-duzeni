@@ -216,6 +216,32 @@ class SirKorumasi(unittest.TestCase):
         self.assertTrue(denied(out))
         rc, out = run("secret-guard.py", bash(["ls", "secrets/"]))
         self.assertFalse(denied(out))
+        for argv in (["bash", "-ec", "cat secrets/api_key"], ["/bin/dash", "-c", "cat .env"],
+                     ["env", "X=1", "sh", "-c", "cat secrets/api_key"], ["sudo", "zsh", "-lc", "head .env"],
+                     ["bash", "-c", "bash -c 'cat secrets/api_key'"]):
+            rc, out = run("secret-guard.py", bash(argv))
+            self.assertTrue(denied(out), argv)
+
+    def test_sarmalanmis_kabuk_dizgisi(self):
+        for c in ("bash -ec 'cat secrets/api_key'", "sh -xc 'cat .env'", "ksh -c 'cat secrets/api_key'"):
+            self.assertTrue(self.check(c), c)
+
+    def test_kabuktan_yama(self):
+        # Codex kabuktan çağrılan apply_patch'i çoğunlukla yakalayıp apply_patch olarak gönderir; yakalamazsa da denetlenir
+        c = "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: secrets/api_key\n+x\n*** End Patch\nEOF"
+        self.assertTrue(self.check(c))
+        rc, out = run("secret-guard.py", bash(["apply_patch", "*** Begin Patch\n*** Delete File: .env\n*** End Patch"]))
+        self.assertTrue(denied(out))
+
+    def test_yol_bicimleri(self):
+        def write(path):
+            return denied(run("secret-guard.py", {"tool_name": "Write",
+                                                  "tool_input": {"file_path": path, "content": "x"}})[1])
+        for p in ("/app/secrets/sub/api_key", "/app/secrets//api_key", "/app/secrets/./api_key",
+                  "/app/Secrets/api_key", "/app/x/../secrets/api_key"):
+            self.assertTrue(write(p), p)
+        for p in ("/app/secrets/api_key.example", "/app/secrets-notes.md", "/app/src/secrets.py"):
+            self.assertFalse(write(p), p)
 
     def test_dizin_listesi_ortamdan(self):
         rc, out = run("secret-guard.py", bash("cat vault/x"), {"SECRET_GUARD_DIRS": "vault"})

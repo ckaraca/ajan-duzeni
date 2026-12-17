@@ -10,7 +10,7 @@ Doğduğu olay: bir ajan parolayı okumak için sır dosyasını kabuğa yükled
 (`source .env`); özel karakterli parola kabukta yorumlandı ve ekrana basıldı.
 İkinci olay: ajan rastgele bir anahtar üretip sır dosyasına yazmak istedi.
 
-Reddedilenler (sır yolu = SECRET_GUARD_DIRS altındaki düz dosya ya da .env*;
+Reddedilenler (sır yolu = SECRET_GUARD_DIRS altındaki her dosya, alt dizinler dahil, ya da .env*;
 .enc, .example, .sample, .template hariç):
 - Edit/Write ile sır yoluna yazmak; kaynak dosyaya düz metin özel anahtar yazmak
 - Codex: aynısı apply_patch ile (yama başlıklarındaki yollar ve eklenen satırlar); liste biçimli komut
@@ -33,6 +33,7 @@ Ayar: SECRET_GUARD_DIRS (virgülle dizin adları, varsayılan "secrets").
 """
 import json
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -40,7 +41,9 @@ import sys
 SECRET_VAR = re.compile(r"\$\{?[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIAL)[A-Za-z0-9_]*",
                         re.IGNORECASE)
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----")
-ENV_FILE = re.compile(r"(?:^|/)\.env(?:\.[A-Za-z0-9_-]+)?$")
+ENV_FILE = re.compile(r"(?:^|/)\.env(?:\.[A-Za-z0-9_-]+)?$", re.IGNORECASE)
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+PATCH_START = re.compile(r"\*\*\*\s*begin patch", re.IGNORECASE)
 SAFE_SUFFIX = (".enc", ".example", ".sample", ".template", ".dist")
 READERS = {"cat", "less", "more", "head", "tail", "bat", "batcat", "xxd", "od", "hexdump", "strings", "nl",
            "tac", "base64", "grep", "egrep", "fgrep", "rg", "awk", "gawk", "sed", "cut", "sort", "uniq",
@@ -59,11 +62,15 @@ def is_secret_path(path):
     if not isinstance(path, str) or not path:
         return False
     p = path.replace("\\", "/").strip("'\"")
-    if p.endswith(SAFE_SUFFIX):
+    if not p.strip("/."):
+        return False
+    p = posixpath.normpath(p)  # secrets//x, secrets/./x, x/../secrets/y
+    if p.lower().endswith(SAFE_SUFFIX):
         return False
     if ENV_FILE.search(p):
         return True
-    return any(re.search(rf"(?:^|/){re.escape(d)}/[^/\s]+$", p) for d in secret_dirs())
+    # sır dizininin altındaki her dosya, alt dizinler dahil; büyük-küçük harf duyarsız dosya sistemleri için IGNORECASE
+    return any(re.search(rf"(?:^|/){re.escape(d)}/[^\s]+$", p, re.IGNORECASE) for d in secret_dirs())
 
 
 def mentions_secret(text):
@@ -147,7 +154,7 @@ def opaque_parts(command):
     parts = re.findall(r"\$\(([^()]*)\)", command) + re.findall(r"`([^`]*)`", command)
     parts = [p for p in parts if not re.match(r"\s*cat\s+<<", p)]
     parts += re.findall(r"\beval\s+(.+)", command)
-    parts += re.findall(r"\b(?:ba|z|da)?sh\s+-c\s+(.+)", command)
+    parts += re.findall(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-[a-z]*c[a-z]*\s+(.+)", command)
     return parts
 
 
@@ -192,11 +199,16 @@ def judge(command):
 def as_text(value):
     """Codex listeyle de gönderebilir: ["bash", "-lc", "<komut>"] ya da ["apply_patch", "<yama>"]."""
     if isinstance(value, list):
-        if len(value) >= 3 and os.path.basename(str(value[0])) in ("bash", "sh", "zsh") and value[1] in ("-c", "-lc"):
-            return str(value[2])
-        if value and value[0] == "apply_patch":
-            return "\n".join(map(str, value[1:]))
-        return shlex.join(map(str, value))
+        argv = [str(v) for v in value]
+        while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or argv[0] in PREFIXES | {"env"}):
+            argv.pop(0)  # env X=1, sudo, exec ...: asıl komuta in
+        if argv and os.path.basename(argv[0]) in SHELLS:
+            for i, a in enumerate(argv[1:-1], 1):
+                if re.fullmatch(r"-[a-z]*c[a-z]*", a):  # -c, -lc, -ec, -xc
+                    return argv[i + 1]
+        if argv and argv[0] == "apply_patch":
+            return "\n".join(argv[1:])
+        return shlex.join(argv)
     return value if isinstance(value, str) else None
 
 
@@ -223,6 +235,10 @@ def judge_write(path, content):
     return None
 
 
+def judge_patch(patch):
+    return next(filter(None, (judge_write(p, added) for p, added in patch_files(patch or ""))), None)
+
+
 def main():
     try:
         event = json.load(sys.stdin)
@@ -235,10 +251,12 @@ def main():
     if tool in ("Edit", "Write", "MultiEdit"):
         reason = judge_write(inp.get("file_path") or "", inp.get("content") or inp.get("new_string") or "")
     elif tool == "apply_patch":
-        patch = as_text(inp.get("command")) or ""
-        reason = next(filter(None, (judge_write(p, added) for p, added in patch_files(patch))), None)
+        patch = next((as_text(inp[k]) for k in ("command", "patch", "input") if as_text(inp.get(k))), "")
+        reason = judge_patch(patch)
     elif tool == "Bash":
-        reason = judge(as_text(inp.get("command")))
+        command = as_text(inp.get("command"))
+        # kabuktan çağrılan apply_patch (heredoc ya da argüman): yama da denetlenir
+        reason = (judge_patch(command) if command and PATCH_START.search(command) else None) or judge(command)
     if not reason:
         return 0
     print(json.dumps({
