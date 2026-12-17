@@ -77,6 +77,11 @@ def mentions_secret(text):
     """Metinde sır yolu geçiyor mu. Kabuk tırnak ve kaçışları birleştirir (sec"rets"/x, sec\\rets/x, '.e'nv);
     ham bölmenin yanında shlex belirteçleri de denetlenir, iç içe düzeyler için bir kez daha."""
     words = re.split(r"[\s'\"=<>|;&()`$]+", text)
+    # sigorta: kabuk açılımını yeniden kurmuyoruz; tırnak, kaçış, boş açılım ($@ $* ${...} $'), glob ([s]) silinmiş
+    # bir varyant da denetlenir. shlex'in ayrıştıramadığı metin (ör. "# '" yorumu) böylece açıkta kalmaz.
+    flat = re.sub(r"\$(?:[@*]|\{[^}]*\}|(?=['\"]))", "", text)
+    flat = re.sub(r"\[(\w)[^\]]*\]", r"\1", re.sub(r"['\"\\]", "", flat))
+    words += re.split(r"[\s=<>|;&()`$]+", flat)
     for _ in range(2):
         try:
             text = " ".join(shlex.split(text))

@@ -244,7 +244,10 @@ class SirKorumasi(unittest.TestCase):
                   # tırnak ve kaçışla parçalanmış yol: kabuk birleştirir, hook da birleştirmeli
                   "bash -c 'cat sec\"rets\"/api_key'", "bash -c 'cat secrets/\"api_key\"'",
                   "bash -c 'cat sec\\rets/api_key'", "bash -c \"cat '.e'nv\"",
-                  "X=$(cat secrets/'api_key') true", "eval 'cat sec\"rets\"/api_key'"):
+                  "X=$(cat secrets/'api_key') true", "eval 'cat sec\"rets\"/api_key'",
+                  # kabuk yorumu shlex'i şaşırtır; boş açılım ve glob yolu birleştirir
+                  "bash -c 'cat sec\"rets\"/api_key' # '", "bash -c 'cat sec$@rets/api_key'",
+                  "bash -c 'cat secret[s]/api_key'", "bash -c $'cat secrets/api_key'"):
             self.assertTrue(self.check(c), c)
 
     def test_kabuktan_yama(self):
