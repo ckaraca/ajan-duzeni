@@ -13,6 +13,7 @@ Doğduğu olay: bir ajan parolayı okumak için sır dosyasını kabuğa yükled
 Reddedilenler (sır yolu = SECRET_GUARD_DIRS altındaki düz dosya ya da .env*;
 .enc, .example, .sample, .template hariç):
 - Edit/Write ile sır yoluna yazmak; kaynak dosyaya düz metin özel anahtar yazmak
+- Codex: aynısı apply_patch ile (yama başlıklarındaki yollar ve eklenen satırlar); liste biçimli komut
 - `source` / `.` ile sır dosyası yüklemek
 - sır dosyasını ekrana basan okuyucular (cat, head, grep, sed, ...), çıktı
   /dev/null'a ya da değeri göstermeyen bir tüketiciye (wc, sha256sum, cmp)
@@ -188,6 +189,40 @@ def judge(command):
     return None
 
 
+def as_text(value):
+    """Codex listeyle de gönderebilir: ["bash", "-lc", "<komut>"] ya da ["apply_patch", "<yama>"]."""
+    if isinstance(value, list):
+        if len(value) >= 3 and os.path.basename(str(value[0])) in ("bash", "sh", "zsh") and value[1] in ("-c", "-lc"):
+            return str(value[2])
+        if value and value[0] == "apply_patch":
+            return "\n".join(map(str, value[1:]))
+        return shlex.join(map(str, value))
+    return value if isinstance(value, str) else None
+
+
+def patch_files(patch):
+    """Codex yamasındaki (yol, eklenen satırlar) çiftleri. Başlık bas/son boşluk, büyük-küçük harf ve CR'ye
+    toleranslı okunur: '***' ile başlayan ve 'file'/'move' içeren her satır başlıktır, ':' sonrası yoldur."""
+    files, cur = [], None
+    for line in patch.replace("\r", "\n").split("\n"):
+        s = line.strip()
+        if s.startswith("***") and re.search(r"file|move", s, re.IGNORECASE):
+            cur = [s.split(":", 1)[1].strip() if ":" in s else s, []]
+            files.append(cur)
+        elif cur and line.startswith("+"):
+            cur[1].append(line[1:])
+    return [(p, "\n".join(added)) for p, added in files]
+
+
+def judge_write(path, content):
+    if is_secret_path(path):
+        return "sır dosyasına ajan yazmaz; değeri kullanıcı kendi terminalinde girer."
+    if (isinstance(content, str) and PRIVATE_KEY.search(content)
+            and not re.search(r"(?:^|/)(?:tests?|__tests__|fixtures|testdata)/", str(path))):
+        return "düz metin özel anahtar kaynak ya da yapılandırma dosyasına yazılmaz."
+    return None
+
+
 def main():
     try:
         event = json.load(sys.stdin)
@@ -198,15 +233,12 @@ def main():
     tool, inp = event.get("tool_name"), event["tool_input"]
     reason = None
     if tool in ("Edit", "Write", "MultiEdit"):
-        path = inp.get("file_path") or ""
-        content = inp.get("content") or inp.get("new_string") or ""
-        if is_secret_path(path):
-            reason = "sır dosyasına Edit/Write ile yazılmaz; değeri kullanıcı kendi terminalinde girer."
-        elif (isinstance(content, str) and PRIVATE_KEY.search(content)
-              and not re.search(r"(?:^|/)(?:tests?|__tests__|fixtures|testdata)/", str(path))):
-            reason = "düz metin özel anahtar kaynak ya da yapılandırma dosyasına yazılmaz."
+        reason = judge_write(inp.get("file_path") or "", inp.get("content") or inp.get("new_string") or "")
+    elif tool == "apply_patch":
+        patch = as_text(inp.get("command")) or ""
+        reason = next(filter(None, (judge_write(p, added) for p, added in patch_files(patch))), None)
     elif tool == "Bash":
-        reason = judge(inp.get("command"))
+        reason = judge(as_text(inp.get("command")))
     if not reason:
         return 0
     print(json.dumps({

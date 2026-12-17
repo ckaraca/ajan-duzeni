@@ -184,11 +184,99 @@ class SirKorumasi(unittest.TestCase):
         self.assertFalse(write("/app/tests/fixtures/key.pem", key))
         self.assertFalse(write("/app/src/main.py", "print('merhaba')"))
 
+    def test_codex_yamasi(self):
+        # Codex dosyayı apply_patch ile düzenler: matcher'daki Write/Edit onu seçer ama tool_name "apply_patch" gelir,
+        # girdi {"command": <yama metni>} olur (dizgi ya da ["apply_patch", <yama>] listesi).
+        def patch(body, as_list=False):
+            text = "*** Begin Patch\n" + body + "\n*** End Patch"
+            rc, out = run("secret-guard.py", {"tool_name": "apply_patch",
+                                              "tool_input": {"command": ["apply_patch", text] if as_list else text}})
+            self.assertEqual(rc, 0)
+            return denied(out)
+        key = "+-----BEGIN OPENSSH PRIVATE KEY-----\n+abc\n+-----END OPENSSH PRIVATE KEY-----"
+        for body in ("*** Update File: secrets/api_key\n@@\n-a\n+b",
+                     "*** Add File: /app/.env.local\n+X=1",
+                     "*** Delete File: secrets/api_key",
+                     "*** Update File: notes.txt\n*** Move to: secrets/notes.txt",
+                     "  *** update file :  secrets/api_key\r\n@@\r\n-a\r\n+b",
+                     "***Add File:secrets/api_key\n+x",
+                     "*** Add File: config/deploy.yml\n" + key):
+            self.assertTrue(patch(body), body)
+        self.assertTrue(patch("*** Delete File: secrets/api_key", as_list=True))
+        for body in ("*** Update File: src/main.py\n@@\n-a\n+b",
+                     "*** Update File: README.md\n@@\n+sırlar secrets/ altında, .env dosyasında durur",
+                     "*** Add File: .env.example\n+X=",
+                     "*** Add File: tests/fixtures/key.pem\n" + key):
+            self.assertFalse(patch(body), body)
+
+    def test_liste_bicimli_komut(self):
+        rc, out = run("secret-guard.py", bash(["bash", "-lc", "cat secrets/api_key"]))
+        self.assertTrue(denied(out))
+        rc, out = run("secret-guard.py", bash(["cat", "secrets/api_key"]))
+        self.assertTrue(denied(out))
+        rc, out = run("secret-guard.py", bash(["ls", "secrets/"]))
+        self.assertFalse(denied(out))
+
     def test_dizin_listesi_ortamdan(self):
         rc, out = run("secret-guard.py", bash("cat vault/x"), {"SECRET_GUARD_DIRS": "vault"})
         self.assertTrue(denied(out))
         rc, out = run("secret-guard.py", bash("cat secrets/x"), {"SECRET_GUARD_DIRS": "vault"})
         self.assertFalse(denied(out))
+
+
+class AyarKomutlari(unittest.TestCase):
+    """Hook'u JSON ile sınamak yetmez: ayar dosyasındaki komut dizesi de ajanın ortamında çözülmeli.
+
+    Gerçek olay: bir projede hook komutu $CLAUDE_PROJECT_DIR'e bağlıydı; ikinci ajan bu değişkeni vermediği için komut
+    "/scripts/..." yolunu aradı ve hook hiç çalışmadı. Burada ayar örneğindeki her komut, kur.sh'ın kopyaladığı yerdeki
+    hook'larla, yalnız ajanın verdiği ortamla (proje değişkeni yok, pre-commit'in GIT_* değişkenleri yok) koşulur.
+    """
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        shutil.copytree(HOOKS, Path(self.home, ".claude", "hooks"), ignore=shutil.ignore_patterns("tests"))
+        self.settings = json.loads((HOOKS / "settings.example.json").read_text(encoding="utf-8"))
+
+    def tearDown(self):
+        shutil.rmtree(self.home, True)
+
+    def calistir(self, command, payload):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("GIT_", "CLAUDE_", "CODEX_", "HEAVY_WARN_", "SECRET_GUARD_", "MEMORY_INDEX_"))}
+        env["HOME"] = self.home
+        p = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True, text=True,
+                           env=env, cwd=self.home, timeout=30)
+        return p.returncode, p.stdout, p.stderr
+
+    def test_her_komut_cozulur(self):
+        olaylar = {"PreToolUse": bash("ls"),
+                   "PostToolUse": {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.md"}}}
+        sayi = 0
+        for olay, payload in olaylar.items():
+            for grup in self.settings["hooks"].get(olay, []):
+                for h in grup["hooks"]:
+                    rc, out, err = self.calistir(h["command"], payload)
+                    self.assertEqual(rc, 0, f"{h['command']}: {err.strip()[-200:]}")
+                    sayi += 1
+        self.assertGreater(sayi, 0)
+
+    def test_sir_korumasi_ayardan_reddeder(self):
+        komut = next(h["command"] for g in self.settings["hooks"]["PreToolUse"] for h in g["hooks"]
+                     if "secret-guard" in h["command"])
+        rc, out, err = self.calistir(komut, bash("cat secrets/api_key"))
+        self.assertTrue(denied(json.loads(out)) if out.strip() else False, err)
+
+    def test_codex_sablonu_yamayi_reddeder(self):
+        import re
+        sablon = json.loads((HOOKS.parent / "sablonlar" / "iki-ajan" / "hooks.json").read_text(encoding="utf-8"))
+        yama = {"tool_name": "apply_patch",
+                "tool_input": {"command": "*** Begin Patch\n*** Add File: secrets/api_key\n+x\n*** End Patch"}}
+        for grup in sablon["hooks"]["PreToolUse"]:
+            for arac in ("Bash", "apply_patch"):
+                self.assertTrue(re.fullmatch(grup["matcher"], arac), arac)
+            for h in grup["hooks"]:
+                rc, out, err = self.calistir(h["command"], yama)
+                self.assertTrue(denied(json.loads(out)) if out.strip() else False, err)
 
 
 if __name__ == "__main__":
