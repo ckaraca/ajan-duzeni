@@ -170,6 +170,12 @@ def judge(command):
     for stages in split_top(command):
         for idx, stage in enumerate(stages):
             name, args, stdout, writes = parse_stage(stage)
+            # kabuk sarmalayıcısı (bash -c, -lc, -co pipefail, -Oc, konumsal parametreler): hangi argümanın betik
+            # olduğunu taklit etmeye çalışmadan, herhangi bir argümanda sır yolu varsa denetlenemez biçimdir
+            if (name in SHELLS and any(re.fullmatch(r"[-+][A-Za-z]*c[A-Za-z]*", a) for a in args)
+                    and any(mentions_secret(a) for a in args)):
+                return ("sır yolu denetlenemeyen bir kabuk biçiminde (sh -c ve argümanları). "
+                        "Düz bir komut kullan: stat <yol>, test -s <yol>, sha256sum <yol>.")
             paths = [a for a in args if not a.startswith("-")]
             nxt = parse_stage(stages[idx + 1])[0] if idx + 1 < len(stages) else None
             hidden = bool(stdout) and all(t == "/dev/null" for t in stdout)
@@ -201,22 +207,6 @@ def _argv(value):
     while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or argv[0] in PREFIXES | {"env"}):
         argv.pop(0)  # env X=1, sudo, exec ...: asıl komuta in
     return argv
-
-
-def shell_scripts(value):
-    """["bash", "-lc", "<betik>"] gibi bir kabuk sarmalayıcısıysa aday betikler, değilse None.
-
-    Hangi argümanın betik olduğunu kabuğun seçenek ayrıştırmasını taklit ederek bulmaya çalışmıyoruz: gruplanmış
-    bayraklar (-co pipefail, -Oc extglob) her taklidi şaşırtır. Bunun yerine seçenek olmayan her argüman ayrı bir
-    komut gibi denetlenir; "pipefail" ya da "extglob" zararsız geçer, sır yoluna dokunan hangisiyse reddedilir."""
-    if not isinstance(value, list):
-        return None
-    argv = _argv(value)
-    if not argv or os.path.basename(argv[0]) not in SHELLS:
-        return None
-    if not any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a) for a in argv[1:]):
-        return None
-    return [a for a in argv[1:] if a != "--" and a[:1] not in "-+"]
 
 
 def as_text(value):
@@ -271,12 +261,9 @@ def main():
         patch = next((as_text(inp[k]) for k in ("command", "patch", "input") if as_text(inp.get(k))), "")
         reason = judge_patch(patch)
     elif tool == "Bash":
-        raw = inp.get("command")
-        for command in shell_scripts(raw) or [as_text(raw)]:
-            # kabuktan çağrılan apply_patch (heredoc ya da argüman): yama da denetlenir
-            reason = (judge_patch(command) if command and PATCH_START.search(command) else None) or judge(command)
-            if reason:
-                break
+        command = as_text(inp.get("command"))  # liste biçimi shlex.join ile dizgi olur, tek yoldan denetlenir
+        # kabuktan çağrılan apply_patch (heredoc ya da argüman): yama da denetlenir
+        reason = (judge_patch(command) if command and PATCH_START.search(command) else None) or judge(command)
     if not reason:
         return 0
     print(json.dumps({

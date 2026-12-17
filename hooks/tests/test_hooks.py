@@ -216,8 +216,13 @@ class SirKorumasi(unittest.TestCase):
         self.assertTrue(denied(out))
         rc, out = run("secret-guard.py", bash(["ls", "secrets/"]))
         self.assertFalse(denied(out))
-        for argv in (["bash", "-lc", "cat secrets/api_key | wc -c"], ["bash", "-co", "pipefail", "ls -la"],
-                     ["bash", "-Oc", "extglob", "stat secrets/api_key"]):
+        # sarmalayıcıda sır yolu hangi argümanda olursa olsun denetlenemez biçimdir (dizgideki bash -c gibi)
+        for argv in (["bash", "-c", 'cat "$1"', "x", "secrets/api_key"], ["bash", "-c", "--", "-x; cat .env"],
+                     ["bash", "-lc", "cat secrets/api_key | wc -c"]):
+            rc, out = run("secret-guard.py", bash(argv))
+            self.assertTrue(denied(out), argv)
+        for argv in (["bash", "-lc", "ls -la"], ["bash", "-co", "pipefail", "ls -la"],
+                     ["bash", "-Oc", "extglob", "git status"], ["bash", "-lc", "ls secrets/"]):
             rc, out = run("secret-guard.py", bash(argv))
             self.assertFalse(denied(out), argv)
         for argv in (["bash", "-ec", "cat secrets/api_key"], ["/bin/dash", "-c", "cat .env"],
@@ -232,7 +237,9 @@ class SirKorumasi(unittest.TestCase):
 
     def test_sarmalanmis_kabuk_dizgisi(self):
         for c in ("bash -ec 'cat secrets/api_key'", "sh -xc 'cat .env'", "ksh -c 'cat secrets/api_key'",
-                  "bash -Oc extglob 'cat .env'", "bash -co pipefail 'cat .env'"):
+                  "bash -Oc extglob 'cat .env'", "bash -co pipefail 'cat .env'",
+                  "bash -c 'cat \"$1\"' x secrets/api_key", "sudo /bin/bash -c -- 'cat .env'",
+                  "env A=1 bash -xec 'head .env'"):
             self.assertTrue(self.check(c), c)
 
     def test_kabuktan_yama(self):
