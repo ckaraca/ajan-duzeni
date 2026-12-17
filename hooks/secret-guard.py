@@ -74,7 +74,16 @@ def is_secret_path(path):
 
 
 def mentions_secret(text):
-    return any(is_secret_path(w) for w in re.split(r"[\s'\"=<>|;&()`$]+", text))
+    """Metinde sır yolu geçiyor mu. Kabuk tırnak ve kaçışları birleştirir (sec"rets"/x, sec\\rets/x, '.e'nv);
+    ham bölmenin yanında shlex belirteçleri de denetlenir, iç içe düzeyler için bir kez daha."""
+    words = re.split(r"[\s'\"=<>|;&()`$]+", text)
+    for _ in range(2):
+        try:
+            text = " ".join(shlex.split(text))
+        except ValueError:
+            break
+        words += re.split(r"[\s=<>|;&()`$]+", text)
+    return any(is_secret_path(w) for w in words)
 
 
 def split_top(command):

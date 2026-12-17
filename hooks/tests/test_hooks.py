@@ -218,6 +218,7 @@ class SirKorumasi(unittest.TestCase):
         self.assertFalse(denied(out))
         # sarmalayıcıda sır yolu hangi argümanda olursa olsun denetlenemez biçimdir (dizgideki bash -c gibi)
         for argv in (["bash", "-c", 'cat "$1"', "x", "secrets/api_key"], ["bash", "-c", "--", "-x; cat .env"],
+                     ["bash", "-c", 'cat sec"rets"/api_key'], ["bash", "-c", "cat secrets/'api_key'"],
                      ["bash", "-lc", "cat secrets/api_key | wc -c"]):
             rc, out = run("secret-guard.py", bash(argv))
             self.assertTrue(denied(out), argv)
@@ -239,7 +240,11 @@ class SirKorumasi(unittest.TestCase):
         for c in ("bash -ec 'cat secrets/api_key'", "sh -xc 'cat .env'", "ksh -c 'cat secrets/api_key'",
                   "bash -Oc extglob 'cat .env'", "bash -co pipefail 'cat .env'",
                   "bash -c 'cat \"$1\"' x secrets/api_key", "sudo /bin/bash -c -- 'cat .env'",
-                  "env A=1 bash -xec 'head .env'"):
+                  "env A=1 bash -xec 'head .env'",
+                  # tırnak ve kaçışla parçalanmış yol: kabuk birleştirir, hook da birleştirmeli
+                  "bash -c 'cat sec\"rets\"/api_key'", "bash -c 'cat secrets/\"api_key\"'",
+                  "bash -c 'cat sec\\rets/api_key'", "bash -c \"cat '.e'nv\"",
+                  "X=$(cat secrets/'api_key') true", "eval 'cat sec\"rets\"/api_key'"):
             self.assertTrue(self.check(c), c)
 
     def test_kabuktan_yama(self):
