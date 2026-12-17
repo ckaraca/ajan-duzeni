@@ -154,7 +154,7 @@ def opaque_parts(command):
     parts = re.findall(r"\$\(([^()]*)\)", command) + re.findall(r"`([^`]*)`", command)
     parts = [p for p in parts if not re.match(r"\s*cat\s+<<", p)]
     parts += re.findall(r"\beval\s+(.+)", command)
-    parts += re.findall(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-[a-z]*c[a-z]*\s+(.+)", command)
+    parts += re.findall(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-[A-Za-z]*c[A-Za-z]*\s+(.+)", command)
     return parts
 
 
@@ -196,21 +196,33 @@ def judge(command):
     return None
 
 
+def _argv(value):
+    argv = [str(v) for v in value]
+    while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or argv[0] in PREFIXES | {"env"}):
+        argv.pop(0)  # env X=1, sudo, exec ...: asıl komuta in
+    return argv
+
+
+def shell_scripts(value):
+    """["bash", "-lc", "<betik>"] gibi bir kabuk sarmalayıcısıysa aday betikler, değilse None.
+
+    Hangi argümanın betik olduğunu kabuğun seçenek ayrıştırmasını taklit ederek bulmaya çalışmıyoruz: gruplanmış
+    bayraklar (-co pipefail, -Oc extglob) her taklidi şaşırtır. Bunun yerine seçenek olmayan her argüman ayrı bir
+    komut gibi denetlenir; "pipefail" ya da "extglob" zararsız geçer, sır yoluna dokunan hangisiyse reddedilir."""
+    if not isinstance(value, list):
+        return None
+    argv = _argv(value)
+    if not argv or os.path.basename(argv[0]) not in SHELLS:
+        return None
+    if not any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a) for a in argv[1:]):
+        return None
+    return [a for a in argv[1:] if a != "--" and a[:1] not in "-+"]
+
+
 def as_text(value):
-    """Codex listeyle de gönderebilir: ["bash", "-lc", "<komut>"] ya da ["apply_patch", "<yama>"]."""
+    """Codex listeyle de gönderebilir: ["apply_patch", "<yama>"] ya da düz argv."""
     if isinstance(value, list):
-        argv = [str(v) for v in value]
-        while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or argv[0] in PREFIXES | {"env"}):
-            argv.pop(0)  # env X=1, sudo, exec ...: asıl komuta in
-        if argv and os.path.basename(argv[0]) in SHELLS:
-            for i, a in enumerate(argv[1:], 1):
-                if re.fullmatch(r"-[a-z]*c[a-z]*", a):  # -c, -lc, -ec, -xc
-                    # betik -c'den sonraki ilk seçenek olmayan argümandır: bash -c -e '…', -o pipefail, +x, -- atlanır
-                    rest, j = argv[i + 1:], 0
-                    while j < len(rest) and rest[j] != "--" and rest[j][:1] in "-+":
-                        j += 2 if rest[j] in ("-o", "+o", "-O", "+O") else 1
-                    j += j < len(rest) and rest[j] == "--"
-                    return rest[j] if j < len(rest) else shlex.join(argv)
+        argv = _argv(value)
         if argv and argv[0] == "apply_patch":
             return "\n".join(argv[1:])
         return shlex.join(argv)
@@ -259,9 +271,12 @@ def main():
         patch = next((as_text(inp[k]) for k in ("command", "patch", "input") if as_text(inp.get(k))), "")
         reason = judge_patch(patch)
     elif tool == "Bash":
-        command = as_text(inp.get("command"))
-        # kabuktan çağrılan apply_patch (heredoc ya da argüman): yama da denetlenir
-        reason = (judge_patch(command) if command and PATCH_START.search(command) else None) or judge(command)
+        raw = inp.get("command")
+        for command in shell_scripts(raw) or [as_text(raw)]:
+            # kabuktan çağrılan apply_patch (heredoc ya da argüman): yama da denetlenir
+            reason = (judge_patch(command) if command and PATCH_START.search(command) else None) or judge(command)
+            if reason:
+                break
     if not reason:
         return 0
     print(json.dumps({

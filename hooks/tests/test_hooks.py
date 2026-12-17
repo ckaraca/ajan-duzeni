@@ -216,16 +216,23 @@ class SirKorumasi(unittest.TestCase):
         self.assertTrue(denied(out))
         rc, out = run("secret-guard.py", bash(["ls", "secrets/"]))
         self.assertFalse(denied(out))
+        for argv in (["bash", "-lc", "cat secrets/api_key | wc -c"], ["bash", "-co", "pipefail", "ls -la"],
+                     ["bash", "-Oc", "extglob", "stat secrets/api_key"]):
+            rc, out = run("secret-guard.py", bash(argv))
+            self.assertFalse(denied(out), argv)
         for argv in (["bash", "-ec", "cat secrets/api_key"], ["/bin/dash", "-c", "cat .env"],
                      ["env", "X=1", "sh", "-c", "cat secrets/api_key"], ["sudo", "zsh", "-lc", "head .env"],
                      ["bash", "-c", "bash -c 'cat secrets/api_key'"],
                      ["bash", "-c", "-e", "cat .env"], ["bash", "-c", "+x", "-o", "pipefail", "cat .env"],
-                     ["sh", "-c", "--", "cat secrets/api_key"], ["bash", "-c", "-O", "extglob", "cat .env"]):
+                     ["sh", "-c", "--", "cat secrets/api_key"], ["bash", "-c", "-O", "extglob", "cat .env"],
+                     ["bash", "-co", "pipefail", "cat .env"], ["bash", "-Oc", "extglob", "cat .env"],
+                     ["bash", "-cO", "extglob", "cat secrets/api_key"]):
             rc, out = run("secret-guard.py", bash(argv))
             self.assertTrue(denied(out), argv)
 
     def test_sarmalanmis_kabuk_dizgisi(self):
-        for c in ("bash -ec 'cat secrets/api_key'", "sh -xc 'cat .env'", "ksh -c 'cat secrets/api_key'"):
+        for c in ("bash -ec 'cat secrets/api_key'", "sh -xc 'cat .env'", "ksh -c 'cat secrets/api_key'",
+                  "bash -Oc extglob 'cat .env'", "bash -co pipefail 'cat .env'"):
             self.assertTrue(self.check(c), c)
 
     def test_kabuktan_yama(self):
