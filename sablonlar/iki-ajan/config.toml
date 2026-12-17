@@ -1,0 +1,3 @@
+# Proje kökünde .codex/config.toml. Codex kuralları AGENTS.md yerine CLAUDE.md'den okur; kopya tutulmaz.
+# Kökte AGENTS.md bırakmayın: varsa Codex onu okur (ajan-ayna.py --check reddeder).
+project_doc_fallback_filenames = ["CLAUDE.md"]

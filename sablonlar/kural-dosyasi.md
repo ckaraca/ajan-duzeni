@@ -53,6 +53,19 @@ Her kuralı hook yapma: hook kör bir kapıdır, yargı isteyen iş skill'de kal
   Başarısız kuyruk yazımı sessiz günlük değil, alarmdır.
 ```
 
+## Otoritesi insan olan kural
+
+Bazı kuralların kararını bir fonksiyon değil bir insan verir: "sunucuda yazılı onaysız değişiklik yapılmaz" gibi.
+Yargı hook'a inmez; kural skill basamağında kalır.
+Otorite yine tek yerde durur, ama bu kez bir kişi ve bir kanıt yeridir.
+Kalkan test edilebilen kısmı korur: kayıt eksiksiz mi?
+
+```markdown
+- **<Yasak, tek cümle>.** <Neden: olay, tarih>.
+  Otorite: <kim onaylar> (<onay kanıtının yeri: e-posta, kayıt numarası>).
+  Skill: `<yöntemi taşıyan skill>`. Kalkan: <değişiklik kaydında onay referansı yoksa commit reddedilir>.
+```
+
 ## Tekrar eden ders kurala terfi eder
 
 Hafıza kayıtlarının haftalık özeti ([`skills/hafiza`](../skills/hafiza/SKILL.md)) birden çok günde tekrar eden
