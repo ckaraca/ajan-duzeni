@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$HOME/.claude/hooks/secret-guard.py\"", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

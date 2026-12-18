@@ -13,6 +13,7 @@ Kalıcı olan, modelin çevresine kurulan düzen.
 
 Bu depo "Dışarıda Bir Gün" sunumunun (TÜBİTAK BİDB Yapay Zekâ Eğitimi, 8 Aralık 2026) skill, hook, istem ve şablonlarını toplar.
 Hepsi [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) için yazıldı; istemler ve şablonlar her ajanla çalışır.
+Aynı projede Codex de çalışıyorsa: [sablonlar/iki-ajan.md](sablonlar/iki-ajan.md).
 
 ## İçindekiler
 
@@ -31,6 +32,7 @@ Hepsi [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) için 
 | Yarın sabah | Bir kurumda nereden başlanır | [sablonlar/kural-dosyasi.md](sablonlar/kural-dosyasi.md) |
 | Sunumdan sonra | İki makine, tek hafıza | [skills/memory-sync](skills/memory-sync/SKILL.md) |
 | Sunumdan sonra | Kurulum tek komut, tekrar koşulabilir | [kur.sh](kur.sh) |
+| Sunumdan sonra | İki ajan, tek kaynak; hook'un ayar dizesi de sınanır | [sablonlar/iki-ajan.md](sablonlar/iki-ajan.md), [hooks/secret-guard.py](hooks/secret-guard.py) |
 
 ## Hafıza: günlük, haftalık, aylık
 
@@ -173,6 +175,7 @@ python3 -m unittest discover -s skills/hafiza/tests
 python3 -m unittest discover -s hooks/tests
 python3 -m unittest discover -s kurulum/tests
 python3 -m unittest discover -s skills/memory-sync/tests
+python3 -m unittest discover -s sablonlar/iki-ajan/tests
 node skills/find-session/scripts/__tests__/index.js
 node --test sablonlar/kalkan-testi/kalkan.test.mjs
 ```
