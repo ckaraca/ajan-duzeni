@@ -7,10 +7,12 @@ bayt-bayt kopyadır. Doğduğu olay: elle tutulan AGENTS.md ve skill kopyaları 
 (eski sunucu adresi, eksik kurallar); ikinci ajan haftalarca eski kurallarla çalıştı ve kimse fark etmedi.
 
 Denetler (--check):
-  - .agents/skills/ = .claude/skills/ (eksik, fazla, farklı dosya yok)
-  - kökte AGENTS.md / AGENTS.override.md yok: varsa Codex CLAUDE.md yerine onu okur
-  - .codex/config.toml CLAUDE.md'yi yedek talimat dosyası olarak gösteriyor
-  - CLAUDE.md Codex'in talimat bütçesini (project_doc_max_bytes, varsayılan 32768 bayt) aşmıyor; aşarsa sonu kesilir
+  - .agents/skills/ = .claude/skills/ (eksik, fazla, farklı içerik, farklı çalıştırma izni yok)
+  - hiçbir dizinde AGENTS.md / AGENTS.override.md yok: Codex kökten çalışılan dizine kadar hepsini okur
+  - .codex/config.toml'da üst düzey, etkin project_doc_fallback_filenames CLAUDE.md'yi içeriyor
+  - CLAUDE.md Codex'in talimat bütçesini aşmıyor: config'teki project_doc_max_bytes, yoksa --butce (32768 bayt)
+Bağlar izlenmez: kaynakta dosya ya da dizin bağı, ayna yolunda bağ varsa hata verilir, hiçbir şey silinmez.
+Üretim önce geçici bir dizine yazar, bitince yerine taşır; iki koşu aynı anda çalışmaz (.agents/.ayna-kilit).
 
 Kullanım (proje kökünde; pre-commit'e --check):
   python3 -I ajan-ayna.py           # .agents/skills/'i yeniden üret
@@ -19,40 +21,144 @@ Kullanım (proje kökünde; pre-commit'e --check):
 Çıkış 1 = sapma ya da kural ihlali; sebepler stderr'e.
 """
 import argparse
+import json
+import os
+import re
 import shutil
 import sys
 from pathlib import Path
 
-FALLBACK = 'project_doc_fallback_filenames = ["CLAUDE.md"]'
+SKIP_DIRS = {".git", "node_modules", "__pycache__"}
+
+
+class AynaHatasi(Exception):
+    pass
 
 
 def files(root):
+    """(göreli yol -> dosya) ve bulunan bağların listesi. Bağlar izlenmez, kopyalanmaz."""
+    out, links = {}, []
     if not root.is_dir():
-        return {}
-    return {p.relative_to(root).as_posix(): p for p in sorted(root.rglob("*"))
-            if p.is_file() and "__pycache__" not in p.parts and p.name != ".DS_Store"}
+        return out, links
+    for d, dirs, names in os.walk(root, followlinks=False):
+        base = Path(d)
+        for n in list(dirs):
+            if (base / n).is_symlink():
+                links.append((base / n).relative_to(root).as_posix())
+                dirs.remove(n)
+            elif n in SKIP_DIRS:
+                dirs.remove(n)
+        for n in names:
+            p = base / n
+            if n == ".DS_Store":
+                continue
+            if p.is_symlink():
+                links.append(p.relative_to(root).as_posix())
+            else:
+                out[p.relative_to(root).as_posix()] = p
+    return dict(sorted(out.items())), sorted(links)
+
+
+def executable(p):
+    return bool(p.stat().st_mode & 0o111)
 
 
 def drift(src, dst):
-    a, b = files(src), files(dst)
-    out = [f"eksik: {dst.name}/{y}" for y in a if y not in b]
-    out += [f"fazla: {dst.name}/{y}" for y in b if y not in a]
-    out += [f"farklı: {dst.name}/{y}" for y in a if y in b and a[y].read_bytes() != b[y].read_bytes()]
+    (a, _), (b, blinks) = files(src), files(dst)
+    out = [f"eksik: skills/{y}" for y in a if y not in b]
+    out += [f"fazla: skills/{y}" for y in list(b) + blinks if y not in a]
+    for y in a:
+        if y in b and a[y].read_bytes() != b[y].read_bytes():
+            out.append(f"farklı: skills/{y}")
+        elif y in b and executable(a[y]) != executable(b[y]):
+            out.append(f"izin: skills/{y} (çalıştırma izni farklı)")
+    return out
+
+
+def top_level_settings(text):
+    """config.toml'un üst düzey anahtarları. tomllib (3.11+) yoksa yalnız bu iki anahtarın basit biçimi okunur."""
+    try:
+        import tomllib
+    except ImportError:
+        tomllib = None
+    if tomllib:
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as e:
+            raise AynaHatasi(f".codex/config.toml okunamadı: {e}")
+        return {k: v for k, v in data.items() if not isinstance(v, dict)}
+    out = {}
+    for line in text.splitlines():
+        s = line.split("#", 1)[0].strip()
+        if s.startswith("["):
+            break
+        m = re.match(r"^([A-Za-z0-9_]+)\s*=\s*(.+)$", s)
+        if m:
+            try:
+                out[m.group(1)] = json.loads(m.group(2))
+            except ValueError:
+                out[m.group(1)] = m.group(2)
     return out
 
 
 def rules(root, budget):
-    out = [f"{n} var: Codex CLAUDE.md yerine onu okur; kurallar yalnız CLAUDE.md'de durmalı"
-           for n in ("AGENTS.md", "AGENTS.override.md") if (root / n).exists()]
+    out = []
+    for d, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [n for n in dirs if n not in SKIP_DIRS]
+        for n in ("AGENTS.md", "AGENTS.override.md"):
+            if n in names:
+                rel = (Path(d) / n).relative_to(root).as_posix()
+                out.append(f"{rel} var: Codex CLAUDE.md'nin yanında onu da okur; kurallar yalnız CLAUDE.md'de durmalı")
     cfg = root / ".codex" / "config.toml"
-    if not cfg.is_file() or FALLBACK not in cfg.read_text(encoding="utf-8"):
-        out.append(f".codex/config.toml: '{FALLBACK}' satırı yok")
+    settings = top_level_settings(cfg.read_text(encoding="utf-8")) if cfg.is_file() else {}
+    fallback = settings.get("project_doc_fallback_filenames")
+    if not isinstance(fallback, list) or "CLAUDE.md" not in fallback:
+        out.append('.codex/config.toml: üst düzeyde etkin project_doc_fallback_filenames = ["CLAUDE.md"] yok')
+    limit = settings.get("project_doc_max_bytes")
+    if isinstance(limit, int) and limit > 0:
+        budget = min(budget, limit)
     doc = root / "CLAUDE.md"
     if not doc.is_file():
         out.append("CLAUDE.md yok")
     elif doc.stat().st_size > budget:
         out.append(f"CLAUDE.md {doc.stat().st_size} bayt > {budget}: Codex sonunu keser; ayrıntıyı başka belgeye taşı")
     return out
+
+
+def check_paths(root, src, dst):
+    for p in (root / ".claude", src, root / ".agents", dst):
+        if p.is_symlink():
+            raise AynaHatasi(f"{p.relative_to(root).as_posix()} bir bağ: ayna bağ üzerinden yazmaz ya da silmez")
+    if not src.is_dir():
+        raise AynaHatasi(".claude/skills yok: kaynak olmadan ayna üretilmez, var olan ayna silinmez")
+
+
+def generate(root, src, dst):
+    check_paths(root, src, dst)
+    srcfiles, links = files(src)
+    if links:
+        raise AynaHatasi("kaynakta bağ var, kopyalanmaz: " + ", ".join(f"skills/{x}" for x in links))
+    dst.parent.mkdir(exist_ok=True)
+    lock = dst.parent / ".ayna-kilit"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        raise AynaHatasi(f"başka bir ayna koşusu sürüyor ({lock}); takılı kaldıysa dosyayı silin")
+    new, old = dst.parent / f".skills-yeni-{os.getpid()}", dst.parent / f".skills-eski-{os.getpid()}"
+    try:
+        for rel, p in srcfiles.items():
+            (new / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, new / rel)
+        new.mkdir(exist_ok=True)
+        if dst.exists():
+            os.replace(dst, old)
+        os.replace(new, dst)
+    finally:
+        shutil.rmtree(new, True)
+        shutil.rmtree(old, True)
+        os.close(fd)
+        lock.unlink()
+    return len(srcfiles)
 
 
 def main(argv=None):
@@ -63,19 +169,18 @@ def main(argv=None):
     a = ap.parse_args(argv)
     root = Path(a.kok).resolve()
     src, dst = root / ".claude" / "skills", root / ".agents" / "skills"
-    errors = rules(root, a.butce)
-    if a.check:
-        errors += drift(src, dst)
-    else:
-        if dst.exists():
-            shutil.rmtree(dst)
-        for rel, p in files(src).items():
-            (dst / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(p, dst / rel)
-        print(f".agents/skills/ yeniden üretildi ({len(files(dst))} dosya)")
+    try:
+        errors = rules(root, a.butce)
+        if a.check:
+            check_paths(root, src, dst)
+            errors += [f"bağ: skills/{x} (kopyalanmaz)" for x in files(src)[1]] + drift(src, dst)
+        else:
+            print(f".agents/skills/ yeniden üretildi ({generate(root, src, dst)} dosya)")
+    except AynaHatasi as e:
+        errors = [str(e)]
     for e in errors:
         print("ajan-ayna: " + e, file=sys.stderr)
-    if a.check and any(e.startswith(("eksik", "fazla", "farklı")) for e in errors):
+    if a.check and any(e.startswith(("eksik", "fazla", "farklı", "izin")) for e in errors):
         print("düzeltme: python3 -I ajan-ayna.py", file=sys.stderr)
     return 1 if errors else 0
 
