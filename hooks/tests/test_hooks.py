@@ -257,6 +257,22 @@ class SirKorumasi(unittest.TestCase):
         rc, out = run("secret-guard.py", bash(["apply_patch", "*** Begin Patch\n*** Delete File: .env\n*** End Patch"]))
         self.assertTrue(denied(out))
 
+    def test_inceleme_bulgulari(self):
+        # Sourcery PR #3: boşluklu sır yolu, glob/süslü parantezle gizlenen yol, sudo/env --, Windows sürücü harfi
+        w = lambda p: denied(run("secret-guard.py", {"tool_name": "Write",
+                                                     "tool_input": {"file_path": p, "content": "x"}})[1])
+        self.assertTrue(w("/app/secrets/my key"))
+        for c in ("cat secr*/api_key", "cat secret?/api_key", "cat {secrets,x}/api_key", "head .en*",
+                  "sudo -- cat secrets/api_key", "env -- cat secrets/api_key", "sudo -u root cat secrets/api_key"):
+            self.assertTrue(self.check(c), c)
+        for argv in (["sudo", "--", "cat", "secrets/api_key"], ["env", "--", "cat", ".env"]):
+            self.assertTrue(denied(run("secret-guard.py", bash(argv))[1]), argv)
+        for c in ("cat src/*.py", "ls s*", "sudo -u root systemctl status x"):
+            self.assertFalse(self.check(c), c)
+        rc, out = run("secret-guard.py", {"tool_name": "apply_patch", "tool_input": {
+            "command": "*** Begin Patch\n*** Update File: C:\\repo\\secrets\\key\n+x\n*** End Patch"}})
+        self.assertTrue(denied(out))
+
     def test_yol_bicimleri(self):
         def write(path):
             return denied(run("secret-guard.py", {"tool_name": "Write",
@@ -285,6 +301,9 @@ class AyarKomutlari(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
         shutil.copytree(HOOKS, Path(self.home, ".claude", "hooks"), ignore=shutil.ignore_patterns("tests"))
+        # kur.sh'ın yaptığı gibi skill'ler de yerinde: SessionStart komutları onları çağırır
+        shutil.copytree(HOOKS.parent / "skills", Path(self.home, ".claude", "skills"),
+                        ignore=shutil.ignore_patterns("tests", "__tests__"))
         self.settings = json.loads((HOOKS / "settings.example.json").read_text(encoding="utf-8"))
 
     def tearDown(self):
@@ -299,11 +318,14 @@ class AyarKomutlari(unittest.TestCase):
         return p.returncode, p.stdout, p.stderr
 
     def test_her_komut_cozulur(self):
-        olaylar = {"PreToolUse": bash("ls"),
+        olaylar = {"SessionStart": {"hook_event_name": "SessionStart", "source": "startup", "cwd": self.home},
+                   "PreToolUse": bash("ls"),
                    "PostToolUse": {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.md"}}}
+        self.assertEqual(set(self.settings["hooks"]) - set(olaylar), set(), "sınanmayan olay türü")
         sayi = 0
         for olay, payload in olaylar.items():
             for grup in self.settings["hooks"].get(olay, []):
+                self.assertTrue(grup["hooks"], f"{olay}: boş hook listesi")
                 for h in grup["hooks"]:
                     rc, out, err = self.calistir(h["command"], payload)
                     self.assertEqual(rc, 0, f"{h['command']}: {err.strip()[-200:]}")
@@ -321,9 +343,12 @@ class AyarKomutlari(unittest.TestCase):
         sablon = json.loads((HOOKS.parent / "sablonlar" / "iki-ajan" / "hooks.json").read_text(encoding="utf-8"))
         yama = {"tool_name": "apply_patch",
                 "tool_input": {"command": "*** Begin Patch\n*** Add File: secrets/api_key\n+x\n*** End Patch"}}
-        for grup in sablon["hooks"]["PreToolUse"]:
+        gruplar = sablon["hooks"]["PreToolUse"]
+        self.assertTrue(gruplar)
+        for grup in gruplar:
             for arac in ("Bash", "apply_patch"):
                 self.assertTrue(re.fullmatch(grup["matcher"], arac), arac)
+            self.assertTrue(grup["hooks"], "boş hook listesi yamayı denetlemez")
             for h in grup["hooks"]:
                 rc, out, err = self.calistir(h["command"], yama)
                 self.assertTrue(denied(json.loads(out)) if out.strip() else False, err)

@@ -31,6 +31,7 @@ katmandır. Bozuk ya da beklenmeyen girdide hiçbir karar vermez (exit 0).
 
 Ayar: SECRET_GUARD_DIRS (virgülle dizin adları, varsayılan "secrets").
 """
+import fnmatch
 import json
 import os
 import posixpath
@@ -58,19 +59,52 @@ def secret_dirs():
     return [d.strip().strip("/") for d in os.environ.get("SECRET_GUARD_DIRS", "secrets").split(",") if d.strip()]
 
 
+GLOB = re.compile(r"[*?\[]")
+
+
+def expand_braces(s, limit=16):
+    """Tek düzey süslü parantez açılımı: {secrets,x}/k -> secrets/k, x/k (en çok limit varyant)."""
+    m = re.search(r"\{([^{}]*,[^{}]*)\}", s)
+    if not m or limit <= 1:
+        return [s]
+    out = []
+    for alt in m.group(1).split(","):
+        out += expand_braces(s[:m.start()] + alt + s[m.end():], limit // 2)
+    return out[:limit]
+
+
+def glob_hits_secret(p):
+    """Glob'lu bir yol açıldığında sır yoluna düşebilir mi (secr*/k, secret?/k, .en*). Dosyaya bakmaz, adla eşler.
+    Bilinen bedel: */x gibi her dizine uyan desen de reddedilir. Baştaki nokta kabukta açıkça yazılmadıkça gizli
+    dosyaya uymaz; .env için de öyle sayılır."""
+    comps = p.split("/")
+    for i, comp in enumerate(comps):
+        if not GLOB.search(comp):
+            continue
+        if i < len(comps) - 1 and any(fnmatch.fnmatchcase(d.lower(), comp.lower()) for d in secret_dirs()):
+            return True
+        if i == len(comps) - 1 and comp.startswith(".") and any(
+                fnmatch.fnmatchcase(n, comp.lower()) for n in (".env", ".env.local", ".env.production")):
+            return True
+    return False
+
+
 def is_secret_path(path):
     if not isinstance(path, str) or not path:
         return False
     p = path.replace("\\", "/").strip("'\"")
     if not p.strip("/."):
         return False
-    p = posixpath.normpath(p)  # secrets//x, secrets/./x, x/../secrets/y
-    if p.lower().endswith(SAFE_SUFFIX):
-        return False
-    if ENV_FILE.search(p):
-        return True
-    # sır dizininin altındaki her dosya, alt dizinler dahil; büyük-küçük harf duyarsız dosya sistemleri için IGNORECASE
-    return any(re.search(rf"(?:^|/){re.escape(d)}/[^\s]+$", p, re.IGNORECASE) for d in secret_dirs())
+    for cand in expand_braces(p):
+        cand = posixpath.normpath(cand)  # secrets//x, secrets/./x, x/../secrets/y
+        if cand.lower().endswith(SAFE_SUFFIX):
+            continue
+        if ENV_FILE.search(cand) or glob_hits_secret(cand):
+            return True
+        # sır dizininin altındaki her dosya (alt dizinler, boşluklu adlar dahil); harf duyarsız dosya sistemleri için
+        if any(re.search(rf"(?:^|/){re.escape(d)}/.+$", cand, re.IGNORECASE) for d in secret_dirs()):
+            return True
+    return False
 
 
 def mentions_secret(text):
@@ -126,18 +160,36 @@ def split_top(command):
     return [[s.strip() for s in p if s.strip()] for p in pipelines if any(s.strip() for s in p)]
 
 
+VALUE_OPTS = {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "-a", "-S"}
+
+
+def strip_prefixes(toks):
+    """Asıl komuta in: VAR=x, sudo/env/exec/... ve onların seçenekleri (sudo -u root, env -u X, sudo --)."""
+    toks = list(toks)
+    while toks:
+        t = toks[0]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+            toks.pop(0)
+            continue
+        if t not in PREFIXES | {"env"}:
+            break
+        toks.pop(0)
+        while toks and toks[0].startswith("-"):
+            opt = toks.pop(0)
+            if opt == "--":
+                break
+            if opt in VALUE_OPTS and toks:
+                toks.pop(0)
+    return toks
+
+
 def parse_stage(stage):
     """(komut adı, argümanlar, stdout hedefleri, tüm yazma hedefleri)."""
     try:
         toks = shlex.split(stage)
     except ValueError:
         toks = stage.split()
-    while toks and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]) or toks[0] in PREFIXES):
-        toks.pop(0)
-    if toks and toks[0] == "env":
-        toks.pop(0)
-        while toks and "=" in toks[0] and not toks[0].startswith("-"):
-            toks.pop(0)
+    toks = strip_prefixes(toks)
     args, stdout, writes, i = [], [], [], 0
     while i < len(toks):
         t = toks[i]
@@ -216,20 +268,14 @@ def judge(command):
     return None
 
 
-def _argv(value):
-    argv = [str(v) for v in value]
-    while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or argv[0] in PREFIXES | {"env"}):
-        argv.pop(0)  # env X=1, sudo, exec ...: asıl komuta in
-    return argv
-
-
 def as_text(value):
     """Codex listeyle de gönderebilir: ["apply_patch", "<yama>"] ya da düz argv."""
     if isinstance(value, list):
-        argv = _argv(value)
-        if argv and argv[0] == "apply_patch":
-            return "\n".join(argv[1:])
-        return shlex.join(argv)
+        argv = [str(v) for v in value]
+        core = strip_prefixes(argv)
+        if core and core[0] == "apply_patch":
+            return "\n".join(core[1:])
+        return shlex.join(argv)  # önekler ve seçenekleri parse_stage'de dizgiyle aynı yoldan ayıklanır
     return value if isinstance(value, str) else None
 
 
